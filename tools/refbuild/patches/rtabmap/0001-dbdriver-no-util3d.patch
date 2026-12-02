@@ -1,0 +1,11 @@
+--- a/corelib/src/DBDriverSqlite3.cpp	2026-12-02 10:31:34.177982543 +0800
++++ b/corelib/src/DBDriverSqlite3.cpp	2026-12-02 10:31:34.179365117 +0800
+@@ -3968,7 +3968,7 @@
+ 				visualWords.insert(visualWords.end(), std::make_pair(visualWordId, visualWordsKpts.size()-1));
+ 				visualWords3.push_back(depth);
+ 
+-				if(allWords3NaN && util3d::isFinite(depth))
++				if(allWords3NaN && uIsFinite(depth.x) && uIsFinite(depth.y) && uIsFinite(depth.z)) // was util3d::isFinite: pulled util3d.cpp + all of PCL into the DB path
+ 				{
+ 					allWords3NaN = false;
+ 				}

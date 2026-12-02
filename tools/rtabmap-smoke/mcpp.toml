@@ -1,0 +1,16 @@
+# Step-3 check: rtabmap corelib (+ OpenCV 5, PCL, Boost, FLANN) built entirely by mcpp
+# from upstream tarballs via the generated recipes in third_party/index. No CMake.
+#   mcpp run -- <map.db>
+[package]
+name    = "rtabmap-smoke"
+version = "0.1.0"
+
+[indices]
+wf3p = { path = "../../third_party/index" }
+
+[dependencies]
+gcc.libstdcxx = "16.1.0.1"
+wf3p.rtabmap  = "0.24.2"
+
+[toolchain]
+default = "llvm@23.1.6"
