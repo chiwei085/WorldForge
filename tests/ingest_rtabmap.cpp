@@ -29,7 +29,7 @@ void real_map(const char* path) {
     const auto& s = db->stats();
     check(s.posed + s.invalid + s.unposed == s.nodes, "stats partition nodes");
 
-    std::map<int, std::vector<wf::Vec3>> centers;  // node -> camera centers
+    std::vector<std::tuple<int, std::vector<wf::Vec3>>> centers;  // node-id order
     int views = 0;
     for (const wf::View& v : db->views()) {
         ++views;
@@ -46,7 +46,9 @@ void real_map(const char* path) {
         check(k.fx > 0 && k.fy > 0 && k.cx > 0 && k.cx < k.width && k.cy > 0 && k.cy < k.height, "intrinsics sane");
         check(v.depth.empty() || (v.depth.width == k.width && v.depth.height == k.height), "depth matches intrinsics");
         check(v.color.empty() || (v.color.width == k.width && v.color.height == k.height), "color matches intrinsics");
-        centers[v.node_id].push_back(v.world_from_camera.translation());
+        if (centers.empty() || std::get<0>(centers.back()) != v.node_id)
+            centers.emplace_back(v.node_id, std::vector<wf::Vec3>{});
+        std::get<1>(centers.back()).push_back(v.world_from_camera.translation());
     }
     check(views > 0, "map yields views");
 

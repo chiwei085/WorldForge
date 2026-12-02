@@ -24,7 +24,7 @@ void shiny_floor() {
     std::ranges::fill(mirror.depth.pixels, 0.f);
     mirror.depth.pixels[12] = 1.5f;
 
-    wf::EvidenceField f({.voxel_size = .1f, .max_range = 4, .stride = 1});
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
     f.integrate(down), f.integrate(mirror), f.integrate(mirror);
     check(f.state(wf::Voxel{0, 0, 0}) == wf::Occupancy::free, "setup: reflections punch through the floor");
 
@@ -45,7 +45,7 @@ void shiny_floor() {
             const auto& p = r.mesh.vertices[j];
             at_hole &= p[2] == 0 && p[0] >= 0 && p[0] <= .1f && p[1] >= 0 && p[1] <= .1f;
         }
-        if (at_hole) hole_observed = r.mesh.observed[i];
+        if (at_hole) hole_observed = (r.mesh.kind[i] == wf::FaceKind::observed);
     }
     check(hole_observed, "the hole is closed by observed floor: the reflection is evidence of it");
 }
@@ -58,6 +58,24 @@ wf::View camera(wf::Vec3 at, std::array<float, 9> r, float depth) {
     return v;
 }
 constexpr std::array<float, 9> forward{1, 0, 0, 0, 1, 0, 0, 0, 1}, down{1, 0, 0, 0, -1, 0, 0, 0, -1};
+void floor_histogram() {
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
+    const std::array<wf::Vec3, 1> bodies{{{0, 0, .2f}}};
+    check(!wf::floor_layer(f, bodies), "no occupied layers means no floor");
+    for (int i = 0; i < 2; ++i) {
+        auto v = camera({i + .05f, .05f, 1.05f}, down, 1.f - i * .1f);
+        v.intrinsics = {1, 1, 0, 0, 1, 1};
+        v.depth = {1, 1, 1, {1.f - i * .1f}};
+        f.integrate(v);
+    }
+    check(wf::floor_layer(f, bodies) == 0, "equal floor counts choose the lower layer");
+    check(!wf::floor_layer(f, {}), "no body positions means no floor");
+    const std::array<wf::Vec3, 2> ridden{{{0, 0, -1}, {1, 0, .15f}}};
+    check(wf::floor_layer(f, ridden) == 0, "the floor lies at or below the highest body origin");
+    const std::array<wf::Vec3, 1> below{{{0, 0, -1}}};
+    check(!wf::floor_layer(f, below), "surfaces above every body origin are not floor");
+}
+
 float top(const wf::Mesh& m) {
     return std::ranges::max(m.vertices | std::views::transform([](auto& p) { return p[2]; }));
 }
@@ -67,7 +85,7 @@ void slit() {
     auto v = camera({.05f, .05f, .05f}, forward, 1.5f);
     for (int y : {19, 20})
         for (int x : {19, 20}) v.depth.pixels[y * 40 + x] = 3;
-    wf::EvidenceField f({.voxel_size = .1f, .max_range = 4, .stride = 1});
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
     f.integrate(v);
     const std::array<wf::Vec3, 1> cam{{{.05f, .05f, .05f}}};
     auto far_z = [](const wf::Mesh& m) {
@@ -75,25 +93,38 @@ void slit() {
     };
     check(far_z(wf::reconstruct(f, cam, {}, {.close_gaps = false}).mesh) > 2.5f, "setup: the slit is free space");
     auto r = wf::reconstruct(f, cam, {});
-    check(r.gaps > 0 && far_z(r.mesh) < 1.6f, "the slit is closed at the wall");
+    check(r.gaps > 0 && far_z(r.mesh) < 1.6f,
+          std::format("the slit is closed at the wall (gaps {}, far z {})", r.gaps, far_z(r.mesh)));
     check(!r.mesh.quads.empty(), "the room survives gap closing");
 }
 
 void ceiling() {
-    wf::EvidenceField f({.voxel_size = .1f, .max_range = 4, .stride = 1});
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
     f.integrate(camera({.05f, .05f, 1.05f}, down, 1));
     const std::array<wf::Vec3, 1> cam{{{.05f, .05f, 1.05f}}}, body{{{.05f, .05f, 0}}};
 
     auto r = wf::reconstruct(f, cam, body, {.smoothing = 0});
-    check(r.ceiling && *r.ceiling > .3f && *r.ceiling <= 1.1f + 1e-4f, "default ceiling: top of the seen space");
-    check(r.completed > 0, "unknown space under the ceiling is completed");
+    check(!r.ceiling && r.completed == 0, "no ceiling seen: nothing is invented above the seen space");
+
+    // A second spot 2 m along x; looking up from the first sees a ceiling at 2.45 m. The second spot's
+    // columns are open only up to the camera, and take the nearest ceiling seen.
+    wf::EvidenceField g({.voxel_size = .1f, .depth_noise = 0});
+    g.integrate(camera({.05f, .05f, 1.05f}, down, 1));
+    g.integrate(camera({2.05f, .05f, 1.05f}, down, 1));
+    g.integrate(camera({.05f, .05f, 1.05f}, forward, 1.4f));
+    const std::array<wf::Vec3, 2> cams{{{.05f, .05f, 1.05f}, {2.05f, .05f, 1.05f}}};
+    r = wf::reconstruct(g, cams, body, {.smoothing = 0});
+    check(r.ceiling && std::abs(*r.ceiling - 2.4f) < 1e-4f,
+          std::format("default ceiling: the overhead surface seen (got {})", r.ceiling.value_or(0)));
+    check(r.completed > 0, "unknown space under the seen ceiling is completed");
+    check(top(r.mesh) < 2.5f + 1e-4f, std::format("nothing is built above the seen ceiling (top {})", top(r.mesh)));
 
     r = wf::reconstruct(f, cam, body, {.smoothing = 0, .ceiling = 1.5f});
     check(std::abs(top(r.mesh) - 1.5f) < 1e-4f, "explicit ceiling height is honoured");
     int lid = 0, lid_observed = 0;
     for (std::size_t i = 0; i < r.mesh.quads.size(); ++i)
         if (std::ranges::all_of(r.mesh.quads[i], [&](int j) { return std::abs(r.mesh.vertices[j][2] - 1.5f) < 1e-4f; }))
-            ++lid, lid_observed += r.mesh.observed[i];
+            ++lid, lid_observed += (r.mesh.kind[i] == wf::FaceKind::observed);
     // footprint ~19x19 columns, less the 1-2 voxel thin rim near the floor that gap closing trims
     check(lid > 250, std::format("ceiling closes the whole footprint (got {} quads)", lid));
     check(lid_observed == 0, "the completed ceiling is labelled inferred");
@@ -102,33 +133,41 @@ void ceiling() {
 }
 
 int main() {
-    wf::EvidenceField f({.voxel_size = .1f, .max_range = 4, .stride = 1});
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
     f.integrate(wall_at(.05f, 2));
     f.integrate(wall_at(10.05f, 2));  // a second, never-visited free region
     const std::array<wf::Vec3, 1> seen{{{.05f, .05f, .05f}}};
     auto r = wf::reconstruct(f, seen, {}, {.close_gaps = false});  // sparse rays: keep them
     const auto& m = r.mesh;
 
-    check(!m.quads.empty() && m.quads.size() == m.observed.size(), "mesh has labelled quads");
+    check(!m.quads.empty() && m.quads.size() == m.kind.size(), "mesh has labelled quads");
     check(r.orphaned > 0 && r.orphaned < r.free, "free space away from the viewpoints is orphaned");
     check(std::ranges::all_of(m.vertices, [](auto& p) { return p[0] < 5; }), "orphaned space yields no geometry");
 
-    std::map<std::pair<int, int>, int> edges;
+    std::vector<std::tuple<int, int>> edges, reversed;
+    edges.reserve(m.quads.size() * 4);
+    reversed.reserve(m.quads.size() * 4);
     for (const auto& q : m.quads)
-        for (int i = 0; i < 4; ++i) ++edges[{q[i], q[(i + 1) % 4]}];
-    check(std::ranges::all_of(edges, [&](auto& e) { return edges[{e.first.second, e.first.first}] == e.second; }),
-          "mesh is watertight and consistently oriented");
+        for (int i = 0; i < 4; ++i) {
+            edges.emplace_back(q[i], q[(i + 1) % 4]);
+            reversed.emplace_back(q[(i + 1) % 4], q[i]);
+        }
+    std::ranges::sort(edges);
+    std::ranges::sort(reversed);
+    check(edges == reversed, "mesh is watertight and consistently oriented");
 
     int observed = 0;
     for (std::size_t i = 0; i < m.quads.size(); ++i) {
-        if (!m.observed[i]) continue;
+        if (!(m.kind[i] == wf::FaceKind::observed)) continue;
         ++observed;
         for (int j : m.quads[i])
-            check(std::abs(m.vertices[j][2] - 2) <= .05f + 1e-4f, "observed faces lie on the wall");
+            check(std::abs(m.vertices[j][2] - 2.05f) <= .01f,
+                  "observed faces sit on the wall (TSDF), not a voxel boundary");
     }
     check(observed == 25, std::format("one observed face per wall hit (got {})", observed));
     check(observed < int(m.quads.size()), "unseen sides are closed by inferred faces");
     shiny_floor();
+    floor_histogram();
     slit();
     ceiling();
     std::println("{}", failures ? "FAILED" : "ok");

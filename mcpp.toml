@@ -8,6 +8,7 @@ wf3p = { path = "third_party/index" }
 
 [dependencies]
 wf3p.cli11   = { version = "2.7.2", visibility = "private" }
+wf3p.boost   = { version = "1.92.0", visibility = "private" }
 gcc.libstdcxx = "16.1.0.1"   # clang + libstdc++: one C++ runtime with the whole stack
 wf3p.rtabmap  = { version = "0.24.2", visibility = "private" }
 

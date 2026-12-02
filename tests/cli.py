@@ -27,7 +27,7 @@ check(["--help"], 0, stdout=("ingest", "evidence", "reconstruct"))
 check(["-h"], 0, stdout=("WorldForge",))
 for command in ("ingest", "evidence", "reconstruct"):
     check([command, "--help"], 0, stdout=("database",))
-check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m"))
+check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m", "--voxel", "--depth-noise"))
 
 with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
     database = str(Path(directory) / "missing map.db")
@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         check(args, 2)
     for value in ("bad", "3junk", "1e1000", "nan", "inf", "-inf"):
         check(["reconstruct", database, output, value], 2)
+    for option in (["--voxel", "0"], ["--voxel", "-1"], ["--depth-noise", "-1"], ["--depth-noise", "bad"]):
+        check(["evidence", database, *option], 2)
     for args in (
         ["ingest", database],
         ["evidence", database],
@@ -51,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         ["reconstruct", database, output],
         ["reconstruct", database, output, "3.25"],
         ["reconstruct", database, output, "-1.25"],
+        ["reconstruct", database, output, "--voxel", "0.1", "--depth-noise", "0"],
         ["ingest", "--", database],
     ):
         check(args, 1, stderr=("wf:",))

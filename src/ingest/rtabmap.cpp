@@ -15,7 +15,7 @@ namespace wf::ingest {
 
 struct RtabmapDb::Impl {
     std::unique_ptr<rtabmap::DBDriver> db{rtabmap::DBDriver::create()};
-    std::map<int, rtabmap::Transform> poses;  // optimized, map frame
+    std::vector<std::tuple<int, rtabmap::Transform>> poses;  // optimized, node-id order, map frame
     RtabmapStats stats;
     ~Impl() { db->closeConnection(false); }
 };
@@ -61,13 +61,17 @@ std::expected<RtabmapDb, std::string> RtabmapDb::open(const std::filesystem::pat
     if (!impl->db->openConnection(path.string(), false, /*readOnly=*/true))
         return std::unexpected("rtabmap could not open " + path.string());
 
-    impl->poses = impl->db->loadOptimizedPoses();
+    {
+        auto poses = impl->db->loadOptimizedPoses();
+        impl->poses.reserve(poses.size());
+        for (auto& [id, pose] : poses) impl->poses.emplace_back(id, std::move(pose));
+    }
     std::set<int> ids;
     impl->db->getAllNodeIds(ids);
     auto& s = impl->stats;
     s.nodes = int(ids.size());
     for (int id : ids) {
-        if (impl->poses.contains(id)) {
+        if (std::ranges::binary_search(impl->poses, id, {}, [](const auto& pose) { return std::get<0>(pose); })) {
             ++s.posed;
             continue;
         }
