@@ -2,3 +2,5 @@
 export module worldforge;
 export import worldforge.observation;
 export import worldforge.ingest.rtabmap;
+export import worldforge.evidence;
+export import worldforge.reconstruction;

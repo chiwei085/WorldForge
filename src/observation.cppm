@@ -44,6 +44,7 @@ struct View {
     int node_id = 0;
     int camera = 0;  // index within the node's rig
     double stamp = 0;
+    Pose world_from_body;    // the platform (robot base) at this node
     Pose world_from_camera;
     Intrinsics intrinsics;  // shared by color and depth (same resolution)
     Image<std::uint8_t> color;  // BGR (3 ch) or gray (1 ch); may be empty
