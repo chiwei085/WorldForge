@@ -35,6 +35,12 @@ version = "1.92.0"
 source  = "index+wf3p@1.92.0"
 hash    = "fnv1a:e6b907c7a41a95ee"
 
+[package."wf3p.cli11"]
+namespace = "wf3p"
+version = "2.7.2"
+source  = "index+wf3p@2.7.2"
+hash    = "fnv1a:53b5eeec428ff5e2"
+
 [package."wf3p.flann"]
 namespace = "wf3p"
 version = "1.9.2"

@@ -1,4 +1,3 @@
-// Ingest invariants. The synthetic part always runs; the map part needs
 //   WF_TEST_DB=/path/to/rtabmap.db mcpp test
 import std;
 import worldforge.observation;
@@ -16,7 +15,7 @@ void synthetic_backprojection() {
     wf::View v;
     v.intrinsics = {2, 2, 1, 1, 3, 3};
     v.depth = {3, 3, 1, std::vector<float>(9, 0.f)};
-    v.depth.pixels[2 * 3 + 2] = 4;                       // (u=2, v=2) at 4 m
+    v.depth.pixels[2 * 3 + 2] = 4;
     v.world_from_camera.m = {0, 0, 1, 10, 1, 0, 0, 0, 0, 1, 0, 0};  // camera z -> world x, offset 10
     auto p = v.point(2, 2);
     check(p && near((*p)[0], 14, 1e-5f) && near((*p)[1], 2, 1e-5f) && near((*p)[2], 2, 1e-5f), "back-projection");
@@ -51,7 +50,6 @@ void real_map(const char* path) {
     }
     check(views > 0, "map yields views");
 
-    // A rigid rig keeps its cameras the same distance apart at every node.
     std::optional<float> baseline;
     for (const auto& [id, c] : centers) {
         if (c.size() < 2) continue;
@@ -63,12 +61,14 @@ void real_map(const char* path) {
                  baseline ? std::format(", rig baseline {:.3f} m", *baseline) : "");
 }
 
-}  // namespace
+}
 
 int main() {
     synthetic_backprojection();
-    if (const char* db = std::getenv("WF_TEST_DB")) real_map(db);
-    else std::println("WF_TEST_DB not set: map checks skipped");
+    if (const char* db = std::getenv("WF_TEST_DB"))
+        real_map(db);
+    else
+        std::println("WF_TEST_DB not set: map checks skipped");
     std::println("{}", failures ? "FAILED" : "ok");
     return failures != 0;
 }

@@ -1,4 +1,3 @@
-// Evidence field on a synthetic view: a camera 2 m in front of a wall.
 import std;
 import worldforge;
 
@@ -16,7 +15,7 @@ wf::View wall(float z) {
     v.world_from_camera.m = {1, 0, 0, .05f, 0, 1, 0, .05f, 0, 0, 1, .05f};
     return v;
 }
-}  // namespace
+}
 
 int main() {
     using enum wf::Occupancy;

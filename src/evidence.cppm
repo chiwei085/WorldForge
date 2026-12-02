@@ -1,7 +1,3 @@
-// The evidence field: what the observations say about every piece of space.
-// Each depth reading is a ray: space it crosses was seen empty, the voxel it ends in was seen
-// solid, space behind it and never crossed stays unknown. Raw per-voxel tallies are kept so
-// later stages (repair, physics, verification) can apply their own policy to the same evidence.
 export module worldforge.evidence;
 
 import std;
@@ -28,7 +24,7 @@ struct EvidenceParams {
     float voxel_size = 0.05f;  // metres
     float max_range = 4.0f;    // trusted depth (m); farther readings only clear space up to here
     int stride = 2;            // use every stride-th pixel in u and v
-    float misses_per_hit = 2;  // passes needed to outweigh one hit (≈ OctoMap's p_hit .7 / p_miss .4)
+    float misses_per_hit = 2;  // passes needed to outweigh one hit
 };
 
 // Tallies count views, not rays: a view adds at most one hit or one pass per voxel,
@@ -39,7 +35,7 @@ struct Evidence {
 };
 
 class EvidenceField {
-public:
+   public:
     explicit EvidenceField(EvidenceParams p = {}) : p_(p) {}
 
     const EvidenceParams& params() const { return p_; }
@@ -79,12 +75,12 @@ public:
     std::size_t observed() const { return cells_.size(); }
     int views() const { return view_; }
 
-    // Every observed voxel with its evidence.
     auto cells() const {
-        return cells_ | std::views::transform([](const auto& kv) { return std::pair{voxel_unkey(kv.first), kv.second.e}; });
+        return cells_ |
+               std::views::transform([](const auto& kv) { return std::pair{voxel_unkey(kv.first), kv.second.e}; });
     }
 
-private:
+   private:
     struct Cell {
         Evidence e;
         int last_view = -1;
@@ -101,7 +97,7 @@ private:
         }
     }
 
-    // Amanatides–Woo walk from o to e: every voxel before e's is passed; e's is hit or passed.
+    // Amanatides–Woo voxel traversal.
     void trace(const Vec3& o, const Vec3& e, bool hit) {
         Voxel v = voxel_of(o);
         const Voxel end = voxel_of(e);
@@ -129,9 +125,8 @@ private:
     }
 
     EvidenceParams p_;
-    // ponytail: one hash entry per voxel; switch to a blocked/VDB tree when scenes outgrow RAM
     std::unordered_map<std::uint64_t, Cell> cells_;
     int view_ = 0;
 };
 
-}  // namespace wf
+}

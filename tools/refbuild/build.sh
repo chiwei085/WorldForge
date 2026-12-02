@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Step-0 reference build: rtabmap corelib + OpenCV 5 + PCL + deps, built with the
-# mcpp toolchain (toolchain.cmake). Outputs per-package compile_commands.json under
-# $WF_REFBUILD/build/<pkg>/ — the input for generating mcpp descriptors later.
-#
-#   tools/refbuild/build.sh [pkg...]     # default: all, in dependency order
+# Usage: tools/refbuild/build.sh [pkg...]; defaults to all packages in dependency order.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +26,7 @@ BOOST_LIBS="iostreams;filesystem;serialization;system;graph;algorithm;random;fus
 # RTABMAP_OpenCV_COMPONENTS_5 (0.24.2) + features/stereo it includes directly.
 OPENCV_MODULES="core,imgproc,imgcodecs,highgui,videoio,video,photo,stitching,calib,features,geometry,flann,stereo"
 
-fetch() {  # one top-level dir per tarball -> $SRC/<pkg>
+fetch() {
   [[ -d $SRC/$1 ]] && return
   local t=$SRC/$1.tar
   curl -fsSL "${URL[$1]}" -o "$t"
@@ -41,7 +37,7 @@ fetch() {  # one top-level dir per tarball -> $SRC/<pkg>
   done
 }
 
-cm() {  # cm <pkg> <source-subdir> [cmake args...]
+cm() {
   local p=$1 s=$SRC/$1/$2; shift 2
   cmake -S "$s" -B "$BLD/$p" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$HERE/toolchain.cmake" \

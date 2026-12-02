@@ -1,7 +1,4 @@
-# Reference-build toolchain: reproduces mcpp's llvm@23.1.6 + gcc.libstdcxx@16.1.0.1
-# row (flags copied from `mcpp build -v` / build.ninja) so CMake-built third-party
-# code shares one ABI with mcpp-built code. Hermetic: no host headers or libraries.
-# Re-read by every try_compile, so inputs come from the environment.
+# Match mcpp's toolchain ABI; environment inputs survive CMake try_compile.
 
 set(_X   "$ENV{HOME}/.mcpp/registry/data/xpkgs")
 set(LLVM  "${_X}/xim-x-llvm/23.1.6")
@@ -30,7 +27,6 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT    "${_ld}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_ld}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_ld}")
 
-# Only our prefix and the managed glibc are searched for libraries/headers/packages.
 set(CMAKE_FIND_ROOT_PATH "$ENV{WF_PREFIX};${GLIBC}")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

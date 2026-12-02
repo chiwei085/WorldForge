@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
-"""gen_mcpp.py — turn a step-0 CMake reference build into an mcpp index descriptor.
+"""Generate third_party/index recipes from $WF_REFBUILD CMake builds.
 
-    tools/refbuild/gen_mcpp.py <pkg>...     # e.g. boost flann opencv pcl rtabmap
-
-Reads  $WF_REFBUILD/{src,build}/<pkg>  (compile_commands.json + `ninja -t deps`)
-Writes third_party/index/pkgs/w/wf3p.<pkg>.lua
-
-The descriptor points at the same upstream tarball build.sh used (URL + SHA256),
-so consumers compile upstream sources with mcpp and never run CMake:
-  * flags common to every TU      -> package defines / cflags / cxxflags
-  * per-TU differences            -> `flags` entries, folded into directory globs
-  * files CMake generated          -> inlined `generated_files` (mcpp_generated/...)
-  * a source compiled N times      -> N one-line stub TUs that #include it
+Usage: tools/refbuild/gen_mcpp.py [pkg...]
 """
 import collections, json, os, re, shlex, subprocess, sys
 
@@ -21,15 +11,14 @@ RB = os.environ.get('WF_REFBUILD', os.path.expanduser('~/.cache/worldforge/refbu
 TOOLCHAIN = os.path.expanduser('~/.mcpp')
 NS = 'wf3p'
 
-PKGS = {  # deps use the identities mcpp resolves; compat.* come from the default index
+PKGS = {
     'boost':   {'version': '1.92.0', 'deps': {}},
     'flann':   {'version': '1.9.2',  'deps': {'compat.lz4': '1.10.0'}, 'only_targets': ['flann_cpp_s']},
     # extra_include_dirs: public dirs CMake only exposes via install (no own TU uses them)
     'opencv':  {'version': '5.0.0',  'deps': {'compat.zlib': '1.3.2', 'compat.eigen': '5.0.1'},
                 'extra_include_dirs': ['*/include']},
     'pcl':     {'version': '1.15.1', 'deps': {f'{NS}.boost': '1.92.0', f'{NS}.flann': '1.9.2', 'compat.eigen': '5.0.1'}},
-    # private_symbols: sources whose global symbols get a package prefix in every TU of the
-    # package (rtflann pins its own lz4 1.7.1; FLANN/PCL use compat.lz4 1.10 -> same names).
+    # Prefix bundled LZ4 symbols to avoid collisions with compat.lz4.
     'rtabmap': {'version': '0.24.2', 'deps': {f'{NS}.opencv': '5.0.0', f'{NS}.pcl': '1.15.1', 'compat.zlib': '1.3.2'},
                 'private_symbols': ['corelib/src/rtflann/ext/lz4.c', 'corelib/src/rtflann/ext/lz4hc.c']},
 }
@@ -64,9 +53,8 @@ class Pkg:
         self.bld = os.path.join(RB, 'build', name)
         self.prefix = os.path.join(RB, 'prefix')
         self.gen = {}          # 'mcpp_generated/<rel>' -> content
-        self.include_dirs = [] # ordered union
+        self.include_dirs = []
 
-    # ---- path mapping -------------------------------------------------------
     def map_path(self, p):
         """abs path -> descriptor path ('*/rel' | 'mcpp_generated/rel') or None (toolchain/dependency)."""
         p = os.path.normpath(p)
@@ -80,9 +68,7 @@ class Pkg:
         raise SystemExit(f'{self.name}: path outside src/build/prefix/toolchain: {p}')
 
     def rewrite(self, text):
-        """Make generated content machine-independent."""
-        # any quoted path into src/build (#include, or macros like CV_CPU_SIMD_FILENAME) becomes
-        # root-relative; '*' and 'mcpp_generated' are include dirs, so it still resolves
+        # Quoted source/build paths resolve through the descriptor's include dirs.
         text = text.replace('"' + self.src + '/', '"').replace('"' + self.bld + '/', '"')
         for root, tag in ((self.src, '<src>'), (self.bld, '<build>'), (RB, '<refbuild>'),
                           (os.path.expanduser('~'), '~')):
@@ -95,7 +81,6 @@ class Pkg:
             self.gen[key] = self.rewrite(open(abs_path, encoding='utf-8', errors='strict').read())
         return key
 
-    # ---- compile command parsing -------------------------------------------
     def parse(self, e):
         a = e['arguments'] if 'arguments' in e else shlex.split(e['command'])
         a, defs, flags, i = a[1:], [], [], 0
@@ -126,10 +111,9 @@ class Pkg:
         lang = 'cxx' if src_abs.endswith(CXX_EXT) else 'asm' if src_abs.endswith(('.S', '.s')) else 'c'
         return src_abs, lang, defs, flags
 
-    # ---- main ---------------------------------------------------------------
     def generate(self):
         db = json.load(open(os.path.join(self.bld, 'compile_commands.json')))
-        # library code only: drop TUs of executable targets (build-time tools such as res_tool)
+        # Exclude CMake build-time executables from the library.
         exe = set(re.findall(r'_EXECUTABLE_LINKER__(\S+?)_(?:Release|Debug|RelWithDebInfo|MinSizeRel)\b',
                              open(os.path.join(self.bld, 'build.ninja')).read()))
         db = [e for e in db if self.cmake_target(e) not in exe]
@@ -139,7 +123,6 @@ class Pkg:
         tus = [self.parse(e) + (e.get('output', ''),) for e in db]
         counts = collections.Counter(t[0] for t in tus)
 
-        # headers CMake generated that any TU actually read
         deps = subprocess.run(['ninja', '-C', self.bld, '-t', 'deps'], capture_output=True, text=True).stdout
         for line in deps.splitlines():
             p = line.strip()
@@ -165,7 +148,7 @@ class Pkg:
             tus = [(f, l, d, ['-include', 'wf3p_private_symbols.h'] + fl, o) for f, l, d, fl, o in tus]
             print(f'{self.name}: {n} private symbols prefixed')
 
-        units = []  # (descriptor source path, lang, defs, flags)
+        units = []
         for src_abs, lang, defs, flags, out in tus:
             path = self.map_path(src_abs)
             if path.startswith('mcpp_generated/'):
@@ -194,7 +177,6 @@ class Pkg:
         return m.group(1) if m else None
 
     def private_symbols(self, db):
-        """Header renaming every global symbol the listed sources define, from the reference objects."""
         want = {os.path.join(self.src, f) for f in self.cfg.get('private_symbols', [])}
         objs = [os.path.join(e['directory'], e['output']) for e in db if os.path.normpath(e['file']) in want]
         nm = os.path.join(TOOLCHAIN, 'registry/data/xpkgs/xim-x-llvm/23.1.6/bin/llvm-nm')
@@ -205,7 +187,6 @@ class Pkg:
                ''.join(f'#define {x} {pre}{x}\n' for x in syms), len(syms)
 
     def fold(self, keyed):
-        """Fewest (glob, key) pairs: a directory whose sources all share a key becomes 'dir/**'."""
         tree = lambda: collections.defaultdict(tree)
         root = tree()
         for path in keyed:

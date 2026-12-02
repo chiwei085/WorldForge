@@ -1,7 +1,3 @@
-// Step-0 smoke: drive rtabmap corelib as a library (no rtabmap processes).
-//   smoke            -> create an empty DB, reopen it, expect 0 nodes
-//   smoke <map.db>   -> read every node: pose, calibration, decoded RGB/depth;
-//                       first node also goes depth -> PCL cloud -> voxel grid (util3d + PCL path)
 #include <rtabmap/core/DBDriver.h>
 #include <rtabmap/core/SensorData.h>
 #include <rtabmap/core/CameraModel.h>
@@ -14,8 +10,7 @@
 #include <memory>
 
 int main(int argc, char** argv) {
-    std::string path = argc > 1 ? argv[1]
-        : (std::filesystem::temp_directory_path() / "wf_smoke.db").string();
+    std::string path = argc > 1 ? argv[1] : (std::filesystem::temp_directory_path() / "wf_smoke.db").string();
     if (argc == 1) {
         std::unique_ptr<rtabmap::DBDriver> w(rtabmap::DBDriver::create());
         if (!w->openConnection(path, /*overwritten=*/true)) return std::println("create failed"), 1;
@@ -45,9 +40,8 @@ int main(int argc, char** argv) {
             std::println("first node cloud: {} pts, voxelized(5cm): {} pts", cloud->size(), voxel->size());
         }
         if (id == *ids.begin())
-            std::println("first node {}: rgb {}x{} depth {}x{} type={} cams={} fx={}", id,
-                rgb.cols, rgb.rows, depth.cols, depth.rows, depth.type(), models.size(),
-                models.empty() ? 0.0 : models[0].fx());
+            std::println("first node {}: rgb {}x{} depth {}x{} type={} cams={} fx={}", id, rgb.cols, rgb.rows,
+                         depth.cols, depth.rows, depth.type(), models.size(), models.empty() ? 0.0 : models[0].fx());
     }
     std::println("decoded rgb+depth for {}/{} nodes", decoded, ids.size());
     db->closeConnection(false);

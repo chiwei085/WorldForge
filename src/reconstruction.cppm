@@ -1,7 +1,3 @@
-// Observation-aware reconstruction: the scene is the boundary of the free space the sensor
-// actually moved through and looked across. Where that boundary meets measured surface it is
-// observed; where it meets space nobody saw it is inferred closure, kept and labelled so repair,
-// physics and verification know which geometry is evidence and which is a guess.
 export module worldforge.reconstruction;
 
 import std;
@@ -13,20 +9,27 @@ export namespace wf {
 struct Mesh {
     std::vector<Vec3> vertices;
     std::vector<std::array<int, 4>> quads;  // counter-clockwise seen from the free side
-    std::vector<bool> observed;             // per quad: faces measured surface, or closes off unknown space
+    std::vector<bool> observed;             // per quad: measured surface vs inferred closure
+};
+
+struct ReconstructParams {
+    int smoothing = 5;             // constrained Laplacian iterations
+    bool close_gaps = true;        // close free space thinner than 3 voxels (seen through a slit)
+    std::optional<float> ceiling;  // metres; default: top of the observed free space (a lower bound)
 };
 
 struct Reconstruction {
     Mesh mesh;
-    std::optional<float> floor;    // height of the support surface, if found
-    std::size_t free = 0;          // voxels the evidence calls free
-    std::size_t below_floor = 0;   // ...of which lie under the floor: seen only in reflections
-    std::size_t orphaned = 0;      // ...of which are unreachable from any viewpoint: phantom space
+    std::optional<float> floor;
+    std::optional<float> ceiling;  // completion height; requires a floor
+    std::size_t free = 0;
+    std::size_t below_floor = 0;
+    std::size_t orphaned = 0;  // unreachable from any camera
+    std::size_t gaps = 0;
+    std::size_t completed = 0;  // unknown voxels completed as free
 };
 
-// The floor the platform stood on: the voxel layer near the platform's height holding the most
-// occupied voxels. ponytail: one horizontal support plane (fits 2D/3DoF maps); per-node support
-// patches when trajectories climb ramps or change levels.
+// Assumes one horizontal floor; ramps and multiple levels are unsupported.
 std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> bodies) {
     if (bodies.empty()) return std::nullopt;
     float z = 0;
@@ -40,41 +43,84 @@ std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> bod
     return std::ranges::max_element(layers, {}, &std::pair<const int, int>::second)->first;
 }
 
-// `cameras`: where the sensor was; free space not connected to them is treated as solid.
-// `bodies`: where the platform was; locates the floor. Space under it is treated as solid: an
-// optical ray only gets there by bouncing off the floor, so evidence there is a reflection, and
-// it becomes evidence for the floor instead.
+// Below-floor readings are treated as reflections; unreachable free space is discarded.
 Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras, std::span<const Vec3> bodies,
-                           int smoothing = 5) {
+                           const ReconstructParams& p = {}) {
     using enum Occupancy;
+    using Set = std::unordered_set<std::uint64_t>;
     const auto floor = floor_layer(f, bodies);
     auto under = [&](const Voxel& v) { return floor && v[2] < *floor; };
     constexpr std::array<Voxel, 6> nbr{{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
     auto add = [](Voxel v, const Voxel& d) { return Voxel{v[0] + d[0], v[1] + d[1], v[2] + d[2]}; };
+    auto has = [](const Set& set, const Voxel& v) { return set.contains(voxel_key(v)); };
 
-    // 1. Free space reachable from the viewpoints (6-connected flood fill).
-    std::unordered_set<std::uint64_t> reach;
-    std::vector<Voxel> todo;
-    auto visit = [&](const Voxel& v) {
-        if (!under(v) && f.state(v) == free && reach.insert(voxel_key(v)).second) todo.push_back(v);
+    auto flood = [&](auto ok) {
+        Set out;
+        std::vector<Voxel> todo;
+        auto visit = [&](const Voxel& v) {
+            if (ok(v) && out.insert(voxel_key(v)).second) todo.push_back(v);
+        };
+        for (const auto& c : cameras) visit(f.voxel_of(c));
+        while (!todo.empty()) {
+            auto v = todo.back();
+            todo.pop_back();
+            for (const auto& d : nbr) visit(add(v, d));
+        }
+        return out;
     };
-    for (const auto& p : cameras) visit(f.voxel_of(p));
-    while (!todo.empty()) {
-        auto v = todo.back();
-        todo.pop_back();
-        for (const auto& d : nbr) visit(add(v, d));
-    }
+
+    Set space = flood([&](const Voxel& v) { return !under(v) && f.state(v) == free; });
 
     Reconstruction r;
     const float s = f.params().voxel_size;
     if (floor) r.floor = *floor * s;
     for (auto [v, e] : f.cells())
         if (f.state(e) == free) ++r.free, r.below_floor += under(v);
-    r.orphaned = r.free - r.below_floor - reach.size();
+    r.orphaned = r.free - r.below_floor - space.size();
 
-    // 2. A quad on every face between reachable free space and anything else.
-    //    Its neighbour is occupied (observed), under the floor (observed if any ray, i.e. a
-    //    reflection, reached it) or unknown (inferred); free ones were all reached.
+    // Morphological opening preserves camera positions as known free space.
+    if (p.close_gaps) {
+        Set core;
+        for (auto k : space) {
+            const Voxel v = voxel_unkey(k);
+            if (std::ranges::all_of(nbr, [&](const Voxel& d) { return has(space, add(v, d)); })) core.insert(k);
+        }
+        for (const auto& c : cameras)
+            if (has(space, f.voxel_of(c))) core.insert(voxel_key(f.voxel_of(c)));
+        Set opened = flood([&](const Voxel& v) {
+            return has(space, v) &&
+                   (has(core, v) || std::ranges::any_of(nbr, [&](const Voxel& d) { return has(core, add(v, d)); }));
+        });
+        r.gaps = space.size() - opened.size();
+        space = std::move(opened);
+    }
+
+    if (floor && !space.empty()) {
+        int top;
+        if (p.ceiling)
+            top = int(std::floor(*p.ceiling / s)) - 1;
+        else {  // highest layer still holding 5% of the busiest layer's open voxels
+            std::map<int, std::size_t> layers;
+            for (auto k : space) ++layers[voxel_unkey(k)[2]];
+            const auto peak = std::ranges::max(layers | std::views::values);
+            top = std::ranges::max(layers | std::views::filter([&](auto& l) { return l.second * 20 >= peak; }) |
+                                   std::views::keys);
+        }
+        r.ceiling = (top + 1) * s;
+        std::unordered_map<std::uint64_t, int> column_top;  // (x, y, 0) -> highest open z
+        for (auto k : space) {
+            Voxel v = voxel_unkey(k);
+            const int z = v[2];
+            v[2] = 0;
+            auto [it, fresh] = column_top.try_emplace(voxel_key(v), z);
+            if (!fresh) it->second = std::max(it->second, z);
+        }
+        for (auto [k, z] : column_top) {
+            Voxel v = voxel_unkey(k);
+            for (v[2] = z + 1; v[2] <= top && f.state(v) == unknown; ++v[2]) space.insert(voxel_key(v)), ++r.completed;
+        }
+    }
+
     Mesh& m = r.mesh;
     std::unordered_map<std::uint64_t, int> corner;  // lattice corner -> vertex
     auto vertex = [&](const Voxel& c) {
@@ -82,13 +128,13 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
         if (fresh) m.vertices.push_back({c[0] * s, c[1] * s, c[2] * s});
         return it->second;
     };
-    for (auto k : reach) {
+    for (auto k : space) {
         const Voxel v = voxel_unkey(k);
         for (int a = 0; a < 3; ++a)
             for (int dir : {-1, 1}) {
                 Voxel n = v;
                 n[a] += dir;
-                if (reach.contains(voxel_key(n))) continue;
+                if (has(space, n)) continue;
                 const int b = (a + 1) % 3, c = (a + 2) % 3;
                 Voxel o = v;
                 o[a] += dir > 0;
@@ -105,12 +151,11 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
             }
     }
 
-    // 3. Smooth the voxel staircase, keeping every vertex within half a voxel of its lattice corner.
     std::vector<std::vector<int>> adj(m.vertices.size());
     for (const auto& q : m.quads)
         for (int i = 0; i < 4; ++i) adj[q[i]].push_back(q[(i + 1) % 4]), adj[q[(i + 1) % 4]].push_back(q[i]);
     const auto lattice = m.vertices;
-    for (int it = 0; it < smoothing; ++it) {
+    for (int it = 0; it < p.smoothing; ++it) {
         auto next = m.vertices;
         for (std::size_t i = 0; i < next.size(); ++i) {
             Vec3 mean{};
@@ -123,4 +168,4 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
     return r;
 }
 
-}  // namespace wf
+}

@@ -42,15 +42,17 @@ Image<float> depth_metres(const cv::Mat& d) {
     if (d.type() == CV_16UC1) {  // millimetres; 0 and 65535 (saturation) both mean "no reading"
         d.convertTo(m, CV_32F, 0.001);
         m.setTo(0.f, d == std::numeric_limits<std::uint16_t>::max());
-    } else if (d.type() == CV_32FC1) m = d;
-    else throw std::runtime_error(std::format("unsupported depth type {}", d.type()));
+    } else if (d.type() == CV_32FC1)
+        m = d;
+    else
+        throw std::runtime_error(std::format("unsupported depth type {}", d.type()));
     auto img = to_image<float>(m);
     for (float& z : img.pixels)
         if (!std::isfinite(z) || z < 0) z = 0;
     return img;
 }
 
-}  // namespace
+}
 
 std::expected<RtabmapDb, std::string> RtabmapDb::open(const std::filesystem::path& path) {
     ULogger::setLevel(ULogger::kError);
@@ -65,7 +67,10 @@ std::expected<RtabmapDb, std::string> RtabmapDb::open(const std::filesystem::pat
     auto& s = impl->stats;
     s.nodes = int(ids.size());
     for (int id : ids) {
-        if (impl->poses.contains(id)) { ++s.posed; continue; }
+        if (impl->poses.contains(id)) {
+            ++s.posed;
+            continue;
+        }
         rtabmap::Transform pose, gt;
         int map_id = 0, weight = 0;
         std::string label;
@@ -93,16 +98,15 @@ std::generator<View> RtabmapDb::views() const {
         if (!data.stereoCameraModels().empty())
             throw std::runtime_error(std::format("node {}: stereo rigs are not supported yet", id));
         const auto& models = data.cameraModels();
-        if (models.empty()) continue;  // no calibration: nothing geometric to say
+        if (models.empty()) continue;
 
         cv::Mat rgb, depth;
         data.uncompressData(&rgb, &depth);
         if (!rgb.empty() && !depth.empty() && rgb.size() != depth.size())
-            // ponytail: one Intrinsics per View; carry separate depth intrinsics when a dataset needs it
-            throw std::runtime_error(std::format("node {}: color {}x{} != depth {}x{}", id, rgb.cols,
-                                                 rgb.rows, depth.cols, depth.rows));
+            throw std::runtime_error(
+                std::format("node {}: color {}x{} != depth {}x{}", id, rgb.cols, rgb.rows, depth.cols, depth.rows));
 
-        // A multi-camera node stores its cameras side by side; split them into views.
+        // RTAB-Map stores rig images side by side.
         const int n = int(models.size());
         for (int i = 0; i < n; ++i) {
             const auto& cam = models[i];
@@ -116,11 +120,15 @@ std::generator<View> RtabmapDb::views() const {
             if (!rgb.empty()) v.color = to_image<std::uint8_t>(slice(rgb));
             if (!depth.empty()) v.depth = depth_metres(slice(depth));
             const auto& img = depth.empty() ? rgb : depth;  // calibration may omit the image size
-            v.intrinsics = {float(cam.fx()), float(cam.fy()), float(cam.cx()), float(cam.cy()),
-                            img.empty() ? cam.imageWidth() : img.cols / n, img.empty() ? cam.imageHeight() : img.rows};
+            v.intrinsics = {float(cam.fx()),
+                            float(cam.fy()),
+                            float(cam.cx()),
+                            float(cam.cy()),
+                            img.empty() ? cam.imageWidth() : img.cols / n,
+                            img.empty() ? cam.imageHeight() : img.rows};
             co_yield std::move(v);
         }
     }
 }
 
-}  // namespace wf::ingest
+}
