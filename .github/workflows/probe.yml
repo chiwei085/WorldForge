@@ -1,0 +1,26 @@
+# Temporary: shows how mcpp links on an AArch64 runner, to align tools/refbuild/toolchain.cmake.
+name: probe
+on: workflow_dispatch
+jobs:
+  aarch64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      XLINGS_NON_INTERACTIVE: '1'
+      MCPP_VERBOSE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          curl -fsSL https://d2learn.org/xlings-install.sh | bash
+          export PATH="$HOME/.xlings/subos/current/bin:$PATH"
+          xlings install mcpp@2026.11.27.1 -y
+          mcpp fetch > /dev/null 2>&1 || echo "fetch exit $?"
+          X=$HOME/.mcpp/registry/data/xpkgs
+          for d in $X/* $HOME/.mcpp/xpkgs/*; do echo "$d: $(ls $d | tr '\n' ' ')"; done
+          ls -d $X/xim-x-gcc-runtime/*/* $X/xim-x-glibc/*/* $X/xim-x-llvm/*/lib/* $X/xim-x-llvm/*/lib/clang/*/lib/* $HOME/.mcpp/xpkgs/gcc-x-libstdcxx/*/* $HOME/.mcpp/xpkgs/gcc-x-libstdcxx/*/cxx/*linux* || true
+          find $X $HOME/.mcpp/xpkgs \( -name 'libgcc*' -o -name 'libclang_rt.builtins*' -o -name 'libatomic*' -o -name 'ld-linux*' -o -name 'crtbegin*' \) | head -60
+          mkdir /tmp/p && cd /tmp/p && mcpp new hello && cd hello
+          printf '\n[dependencies]\ngcc.libstdcxx = "16.1.0.1"\n\n[toolchain]\ndefault = "llvm@23.1.6"\n' >> mcpp.toml
+          cat mcpp.toml
+          mcpp build || true
+          find target -name build.ninja | head -1 | xargs grep -nE '^(rule|  command|cxxflags|ldflags|  [a-z_]+ =)' | cut -c1-1500 | head -80
+          find target -name compile_commands.json | head -1 | xargs head -c 3000
