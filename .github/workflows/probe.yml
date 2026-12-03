@@ -15,12 +15,14 @@ jobs:
           xlings install mcpp@2026.11.27.1 -y
           mcpp fetch > /dev/null 2>&1 || echo "fetch exit $?"
           X=$HOME/.mcpp/registry/data/xpkgs
-          for d in $X/* $HOME/.mcpp/xpkgs/*; do echo "$d: $(ls $d | tr '\n' ' ')"; done
-          ls -d $X/xim-x-gcc-runtime/*/* $X/xim-x-glibc/*/* $X/xim-x-llvm/*/lib/* $X/xim-x-llvm/*/lib/clang/*/lib/* $HOME/.mcpp/xpkgs/gcc-x-libstdcxx/*/* $HOME/.mcpp/xpkgs/gcc-x-libstdcxx/*/cxx/*linux* || true
-          find $X $HOME/.mcpp/xpkgs \( -name 'libgcc*' -o -name 'libclang_rt.builtins*' -o -name 'libatomic*' -o -name 'ld-linux*' -o -name 'crtbegin*' \) | head -60
-          mkdir /tmp/p && cd /tmp/p && mcpp new hello && cd hello
-          printf '\n[dependencies]\ngcc.libstdcxx = "16.1.0.1"\n\n[toolchain]\ndefault = "llvm@23.1.6"\n' >> mcpp.toml
-          cat mcpp.toml
-          mcpp build || true
-          find target -name build.ninja | head -1 | xargs grep -nE '^(rule|  command|cxxflags|ldflags|  [a-z_]+ =)' | cut -c1-1500 | head -80
-          find target -name compile_commands.json | head -1 | xargs head -c 3000
+          L=$X/xim-x-llvm/23.1.6 G=$X/xim-x-glibc/2.44.3 R=$X/xim-x-gcc-runtime/15.1.0 S=$HOME/.mcpp/xpkgs/gcc-x-libstdcxx/16.1.0.1
+          for f in $R/lib64/libgcc_s.so $S/lib/libgcc_s.so $X/xim-x-gcc/16.1.0/lib64/libgcc_s.so; do file -L $f; head -c 300 $f | strings | head -5; done
+          ls -la $S/lib $R/lib64
+          mkdir /tmp/p && cd /tmp/p && echo 'int main(void){return 0;}' > t.c
+          sys="--no-default-config -nostdlibinc -isystem $X/xim-x-linux-headers/5.11.1/include -isystem $G/include"
+          base="--no-default-config -stdlib=libstdc++ -fuse-ld=lld --rtlib=compiler-rt --unwindlib=libgcc -L$L/lib/aarch64-unknown-linux-gnu -L$R/lib64"
+          tail="-B$G/lib64 -L$G/lib64 -Wl,--dynamic-linker=$G/lib64/ld-linux-aarch64.so.1 -Wl,--push-state,--as-needed -latomic -Wl,--pop-state"
+          echo "== C, with -L stdcxx"; $L/bin/clang $sys t.c $base -L$S/lib $tail -o t1 -v 2>&1 | tail -4 | cut -c1-2500
+          echo "== C, without -L stdcxx"; $L/bin/clang $sys t.c $base $tail -o t2 2>&1 | tail -3; echo "exit $?"
+          echo "== C++, with -L stdcxx"; $L/bin/clang++ $sys -x c++ t.c $base -L$S/lib $tail -o t3 2>&1 | tail -3
+          ls -la t1 t2 t3
