@@ -33,7 +33,7 @@ fetch() {
   sha256sum "$t" | sed "s#  .*#  $1#" >> "$SRC/SHA256SUMS"
   mkdir "$SRC/$1" && tar -xf "$t" -C "$SRC/$1" --strip-components=1 && rm "$t"
   local p; for p in "$HERE"/patches/"$1"/*.patch; do
-    [[ -e $p ]] && patch -d "$SRC/$1" -p1 < "$p"
+    [[ ! -e $p ]] || patch -d "$SRC/$1" -p1 < "$p"
   done
 }
 
