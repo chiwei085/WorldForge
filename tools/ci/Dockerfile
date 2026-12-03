@@ -1,14 +1,15 @@
 # The CI build environment: mcpp, its toolchains and the compiled third-party stack (OpenCV, PCL,
-# RTAB-Map, Boost), so that a CI run compiles WorldForge only. Rebuilt when this file, mcpp.lock or
-# third_party/index change (see .github/workflows/ci.yml); build context: the repository root.
+# RTAB-Map, Boost), so that a CI run compiles WorldForge only. Rebuilt when this file, tools/refbuild, mcpp.lock
+# or third_party/index change (see .github/workflows/ci.yml); build context: the repository root.
 FROM ubuntu:24.04
 ARG MCPP_VERSION=2026.11.27.1
 ENV DEBIAN_FRONTEND=noninteractive XLINGS_NON_INTERACTIVE=1 HOME=/root
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates clang-format cmake curl file git ninja-build \
-        patch python3 unzip xz-utils && \
+    apt-get install -y --no-install-recommends ca-certificates clang-format cmake curl file git libgcc-13-dev \
+        ninja-build patch python3 unzip xz-utils && \
     rm -rf /var/lib/apt/lists/*
 
+# libgcc-13-dev: mcpp's libgcc_s.so is a linker script that asks for the host's libgcc.a.
 # As mcpp's README installs it: xlings, then mcpp through xlings.
 # One layer: xlings replaces its index by rename, which fails across image layers.
 ENV PATH=/root/.xlings/subos/current/bin:$PATH
@@ -22,8 +23,7 @@ RUN curl -fsSL https://d2learn.org/xlings-install.sh | bash && \
 WORKDIR /opt/wf
 COPY . .
 RUN if [ "$(uname -m)" != x86_64 ]; then \
-        set -eux; mcpp fetch || echo "mcpp fetch: exit $?"; \
-        tools/refbuild/build.sh; tools/refbuild/gen_mcpp.py; rm -rf /root/.cache/worldforge; \
+        mcpp fetch && tools/refbuild/build.sh && tools/refbuild/gen_mcpp.py && rm -rf /root/.cache/worldforge; \
     fi
 RUN mcpp test --no-run && tools/package.sh /tmp/dist && rm -rf /tmp/dist && \
     find . -mindepth 1 -maxdepth 1 ! -name .mcpp ! -name target ! -name third_party -exec rm -rf {} +

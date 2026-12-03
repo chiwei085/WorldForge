@@ -27,7 +27,7 @@ jobs:
       - id: name
         run: |
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/Dockerfile', 'mcpp.lock', 'third_party/index/**') }}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/Dockerfile', 'tools/refbuild/**', 'mcpp.lock', 'third_party/index/**') }}" >> "$GITHUB_OUTPUT"
 
   image:
     needs: environment
