@@ -4,11 +4,11 @@ FROM ubuntu:24.04
 ARG MCPP_VERSION=2026.11.27.1
 ENV DEBIAN_FRONTEND=noninteractive XLINGS_NON_INTERACTIVE=1 HOME=/root
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates clang-format cmake curl file git libgcc-13-dev \
+    apt-get install -y --no-install-recommends ca-certificates clang-format cmake curl file git libstdc++-13-dev \
         ninja-build patch python3 unzip xz-utils && \
     rm -rf /var/lib/apt/lists/*
 
-# libgcc-13-dev: mcpp's libgcc_s.so is a linker script that asks for the host's libgcc.a.
+# libstdc++-13-dev: mcpp links -lgcc and -lstdc++ from the host's GCC directory, as on a developer machine.
 # As mcpp's README installs it: xlings, then mcpp through xlings.
 # One layer: xlings replaces its index by rename, which fails across image layers.
 ENV PATH=/root/.xlings/subos/current/bin:$PATH
