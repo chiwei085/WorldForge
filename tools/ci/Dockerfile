@@ -22,7 +22,8 @@ RUN curl -fsSL https://d2learn.org/xlings-install.sh | bash && \
 WORKDIR /opt/wf
 COPY . .
 RUN if [ "$(uname -m)" != x86_64 ]; then \
-        mcpp fetch && tools/refbuild/build.sh && tools/refbuild/gen_mcpp.py && rm -rf /root/.cache/worldforge; \
+        set -eux; mcpp fetch || echo "mcpp fetch: exit $?"; \
+        tools/refbuild/build.sh; tools/refbuild/gen_mcpp.py; rm -rf /root/.cache/worldforge; \
     fi
 RUN mcpp test --no-run && tools/package.sh /tmp/dist && rm -rf /tmp/dist && \
     find . -mindepth 1 -maxdepth 1 ! -name .mcpp ! -name target ! -name third_party -exec rm -rf {} +
