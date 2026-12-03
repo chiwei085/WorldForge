@@ -21,13 +21,16 @@ jobs:
   environment:
     runs-on: ubuntu-24.04
     outputs:
-      image: ${{ steps.name.outputs.image }}
+      x86_64: ${{ steps.name.outputs.x86_64 }}
+      aarch64: ${{ steps.name.outputs.aarch64 }}
     steps:
       - uses: actions/checkout@v7
       - id: name
         run: |
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/Dockerfile', 'tools/refbuild/**', 'mcpp.lock', 'third_party/index/**') }}" >> "$GITHUB_OUTPUT"
+          # only the AArch64 image runs the reference build
+          echo "x86_64=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/Dockerfile', 'mcpp.lock', 'third_party/index/**') }}-x86_64" >> "$GITHUB_OUTPUT"
+          echo "aarch64=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/**', 'tools/refbuild/**', 'mcpp.lock') }}-aarch64" >> "$GITHUB_OUTPUT"
 
   image:
     needs: environment
@@ -43,7 +46,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ${{ needs.environment.outputs.image }}-${{ matrix.arch }}
+      IMAGE: ${{ needs.environment.outputs[matrix.arch] }}
     steps:
       - name: Log in to the registry
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
@@ -73,7 +76,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     container:
-      image: ${{ needs.environment.outputs.image }}-${{ matrix.arch }}
+      image: ${{ needs.environment.outputs[matrix.arch] }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
