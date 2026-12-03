@@ -50,7 +50,7 @@ struct ReconstructParams {
 
 struct Reconstruction {
     Mesh mesh;
-    std::optional<float> floor;
+    std::optional<float> floor;    // metres, to within half a voxel
     std::optional<float> ceiling;  // median ceiling seen (m); requires a floor
     std::size_t free = 0;
     std::size_t below_floor = 0;
@@ -60,14 +60,16 @@ struct Reconstruction {
     std::size_t uncapped = 0;   // open columns no seen ceiling connects to, left as observed
 };
 
-// The most occupied layer at or below the highest body origin: the robot stands on the floor.
+// The solid layer under the floor's surface: at or below the highest body origin (the robot stands
+// on the floor), the layer with the most surface facing up.
 // Assumes one horizontal floor; ramps and multiple levels are unsupported.
 std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> bodies) {
     if (bodies.empty()) return std::nullopt;
     const int hi = f.voxel_of(*std::ranges::max_element(bodies, {}, [](const Vec3& b) { return b[2]; }))[2];
     std::map<int, std::size_t> layers;
     for (auto [v, e] : f.cells())
-        if (v[2] <= hi && f.state(e) == Occupancy::occupied) ++layers[v[2]];
+        if (v[2] <= hi && f.state(e) == Occupancy::occupied && f.state(Voxel{v[0], v[1], v[2] + 1}) == Occupancy::free)
+            ++layers[v[2]];
     if (layers.empty()) return std::nullopt;
     return std::ranges::max_element(layers, {}, [](const auto& l) { return l.second; })->first;
 }
@@ -78,7 +80,7 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
     using enum Occupancy;
     using Set = std::unordered_set<std::uint64_t>;
     const auto floor = floor_layer(f, bodies);
-    auto under = [&](const Voxel& v) { return floor && v[2] < *floor; };
+    auto under = [&](const Voxel& v) { return floor && v[2] <= *floor; };
     constexpr std::array<Voxel, 6> nbr{{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
     auto add = [](Voxel v, const Voxel& d) { return Voxel{v[0] + d[0], v[1] + d[1], v[2] + d[2]}; };
     auto has = [](const Set& set, const Voxel& v) { return set.contains(voxel_key(v)); };
@@ -102,7 +104,7 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
 
     Reconstruction r;
     const float s = f.params().voxel_size;
-    if (floor) r.floor = *floor * s;
+    if (floor) r.floor = (*floor + 1) * s;
     for (auto [v, e] : f.cells())
         if (f.state(e) == free) ++r.free, r.below_floor += under(v);
     r.orphaned = r.free - r.below_floor - space.size();
@@ -209,9 +211,8 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
                 m.quads.push_back(q);
                 const bool seen = under(n) ? f.state(n) != unknown : f.state(n) == occupied;
                 m.kind.push_back(seen ? FaceKind::observed : FaceKind::inferred);
-                // Under the floor the TSDF holds mirror images: no placement from it there.
                 const Evidence ea = f.evidence(v), eb = f.evidence(n);
-                if (under(n) || ea.sdf_weight == 0 || eb.sdf_weight == 0 || ea.sdf <= eb.sdf) continue;
+                if (ea.sdf_weight == 0 || eb.sdf_weight == 0 || ea.sdf <= eb.sdf) continue;
                 const float t = std::clamp(ea.sdf / (ea.sdf - eb.sdf), 0.f, 1.f);
                 for (int j : q) shift_sum[j][a] += (t - .5f) * s * dir, ++shift_n[j][a];
             }

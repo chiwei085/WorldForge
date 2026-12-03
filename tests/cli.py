@@ -23,9 +23,9 @@ def check(args, code, *, stdout=(), stderr=()):
     checks += 1
 
 
-check(["--help"], 0, stdout=("ingest", "evidence", "reconstruct"))
+check(["--help"], 0, stdout=("ingest", "evidence", "reconstruct", "residual"))
 check(["-h"], 0, stdout=("WorldForge",))
-for command in ("ingest", "evidence", "reconstruct"):
+for command in ("ingest", "evidence", "reconstruct", "residual"):
     check([command, "--help"], 0, stdout=("database",))
 check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m", "--voxel", "--depth-noise"))
 
@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         ["evidence", database, output, "extra"],
         ["reconstruct", database, output, "3", "extra"],
         ["ingest", database, "--unknown"],
+        ["residual"], ["residual", database, "--every", "0"],
         ["ingest", database, "evidence", database],
     ):
         check(args, 2)
@@ -54,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         ["reconstruct", database, output, "3.25"],
         ["reconstruct", database, output, "-1.25"],
         ["reconstruct", database, output, "--voxel", "0.1", "--depth-noise", "0"],
+        ["residual", database],
+        ["residual", database, "--every", "5"],
         ["ingest", "--", database],
     ):
         check(args, 1, stderr=("wf:",))

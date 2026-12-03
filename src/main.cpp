@@ -120,6 +120,30 @@ int reconstruct(const std::filesystem::path& path, const std::filesystem::path& 
     return 0;
 }
 
+int residual(const std::filesystem::path& path, const wf::EvidenceParams& params, int every) {
+    auto db = wf::ingest::RtabmapDb::open(path);
+    if (!db) return std::println(std::cerr, "wf: {}", db.error()), 1;
+    wf::EvidenceField field(params);
+    std::vector<wf::Vec3> cameras, bodies;
+    for (const wf::View& v : db->views()) {
+        field.integrate(v);
+        cameras.push_back(v.world_from_camera.translation());
+        bodies.push_back(v.world_from_body.translation());
+    }
+    const auto mesh = wf::reconstruct(field, cameras, bodies).mesh;
+    auto sampled = [&]() -> std::generator<wf::View> {
+        int i = 0;
+        for (wf::View&& v : db->views())
+            if (i++ % every == 0) co_yield std::move(v);
+    };
+    const auto r = wf::residual(mesh, field, sampled());
+    std::println("{} depth readings within {:.2f} m, {:.1f}% meet the mesh", r.readings, field.max_range(),
+                 100 * r.covered);
+    std::println("mesh - depth, along the surface normal: median {:+.1f} mm; {:.1f}% within a voxel ({} m)",
+                 1000 * r.median, 100 * r.within_voxel, params.voxel_size);
+    return 0;
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -160,6 +184,16 @@ int main(int argc, char** argv) {
         if (ceiling && !std::isfinite(*ceiling)) throw CLI::ValidationError("ceiling_m", "must be a finite number");
         status = reconstruct(input, output, ceiling, params);
     });
+
+    int every = 10;
+    auto* residual_cmd = app.add_subcommand(
+        "residual", "Measure how well the reconstruction reproduces the depth images it was built from");
+    residual_cmd->add_option("database", input, "RTAB-Map database (.db)")->required();
+    residual_cmd->add_option("--every", every, "Compare every n-th view")
+        ->check(CLI::PositiveNumber)
+        ->capture_default_str();
+    field_options(residual_cmd);
+    residual_cmd->callback([&] { status = residual(input, params, every); });
 
     try {
         app.parse(argc, argv);

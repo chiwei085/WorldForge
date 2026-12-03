@@ -14,11 +14,11 @@ wf::View wall_at(float x, float z) {  // 5x5 camera at (x, .05, .05) looking dow
     v.world_from_camera.m = {1, 0, 0, x, 0, 1, 0, .05f, 0, 0, 1, .05f};
     return v;
 }
-// Floor at z=0; repeated mirror readings punch a false free voxel below it.
+// Floor at z=0.02; repeated mirror readings punch through the solid layer below it.
 void shiny_floor() {
     wf::View down;
     down.intrinsics = {5, 5, 2, 2, 5, 5};
-    down.depth = {5, 5, 1, std::vector<float>(25, 1)};
+    down.depth = {5, 5, 1, std::vector<float>(25, 1.03f)};
     down.world_from_camera.m = {1, 0, 0, .05f, 0, -1, 0, .05f, 0, 0, -1, 1.05f};
     wf::View mirror = down;
     std::ranges::fill(mirror.depth.pixels, 0.f);
@@ -26,7 +26,9 @@ void shiny_floor() {
 
     wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
     f.integrate(down), f.integrate(mirror), f.integrate(mirror);
-    check(f.state(wf::Voxel{0, 0, 0}) == wf::Occupancy::free, "setup: reflections punch through the floor");
+    check(
+        f.state(wf::Voxel{2, 0, -1}) == wf::Occupancy::occupied && f.state(wf::Voxel{0, 0, -1}) == wf::Occupancy::free,
+        "setup: reflections punch through the floor");
 
     const std::array<wf::Vec3, 1> cam{{{.05f, .05f, 1.05f}}}, body{{{.05f, .05f, 0}}};
     auto naive = wf::reconstruct(f, cam, {}, {.close_gaps = false});
@@ -35,7 +37,7 @@ void shiny_floor() {
 
     auto r = wf::reconstruct(f, cam, body,
                              {.smoothing = 0, .close_gaps = false});  // exact lattice: the hole's quad is findable
-    check(r.floor && std::abs(*r.floor) < 1e-4f, "floor found at layer 0");
+    check(r.floor && std::abs(*r.floor) < 1e-4f, "floor found to within half a voxel");
     check(r.below_floor > 0, "reflected free space is counted");
     check(std::ranges::all_of(r.mesh.vertices, [](auto& p) { return p[2] >= 0; }), "nothing is built below the floor");
     bool hole_observed = false;  // the quad closing the punched-through voxel from below
@@ -43,7 +45,7 @@ void shiny_floor() {
         bool at_hole = true;
         for (int j : r.mesh.quads[i]) {
             const auto& p = r.mesh.vertices[j];
-            at_hole &= p[2] == 0 && p[0] >= 0 && p[0] <= .1f && p[1] >= 0 && p[1] <= .1f;
+            at_hole &= p[2] < .05f && p[0] >= 0 && p[0] <= .1f && p[1] >= 0 && p[1] <= .1f;
         }
         if (at_hole) hole_observed = (r.mesh.kind[i] == wf::FaceKind::observed);
     }
@@ -63,15 +65,15 @@ void floor_histogram() {
     const std::array<wf::Vec3, 1> bodies{{{0, 0, .2f}}};
     check(!wf::floor_layer(f, bodies), "no occupied layers means no floor");
     for (int i = 0; i < 2; ++i) {
-        auto v = camera({i + .05f, .05f, 1.05f}, down, 1.f - i * .1f);
+        auto v = camera({i + .05f, .05f, 1.05f}, down, 1.03f - i * .1f);  // surfaces at z = 0.02 and 0.12
         v.intrinsics = {1, 1, 0, 0, 1, 1};
-        v.depth = {1, 1, 1, {1.f - i * .1f}};
+        v.depth = {1, 1, 1, {1.03f - i * .1f}};
         f.integrate(v);
     }
-    check(wf::floor_layer(f, bodies) == 0, "equal floor counts choose the lower layer");
+    check(wf::floor_layer(f, bodies) == -1, "equal floor counts choose the lower layer");
     check(!wf::floor_layer(f, {}), "no body positions means no floor");
     const std::array<wf::Vec3, 2> ridden{{{0, 0, -1}, {1, 0, .15f}}};
-    check(wf::floor_layer(f, ridden) == 0, "the floor lies at or below the highest body origin");
+    check(wf::floor_layer(f, ridden) == -1, "the floor lies at or below the highest body origin");
     const std::array<wf::Vec3, 1> below{{{0, 0, -1}}};
     check(!wf::floor_layer(f, below), "surfaces above every body origin are not floor");
 }
@@ -80,9 +82,9 @@ float top(const wf::Mesh& m) {
     return std::ranges::max(m.vertices | std::views::transform([](auto& p) { return p[2]; }));
 }
 
-// A wall 1.5 m ahead with a slit the centre pixels see 3 m through.
+// A wall 1.48 m ahead with a slit the centre pixels see 3 m through.
 void slit() {
-    auto v = camera({.05f, .05f, .05f}, forward, 1.5f);
+    auto v = camera({.05f, .05f, .05f}, forward, 1.48f);
     for (int y : {19, 20})
         for (int x : {19, 20}) v.depth.pixels[y * 40 + x] = 3;
     wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
@@ -100,18 +102,18 @@ void slit() {
 
 void ceiling() {
     wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
-    f.integrate(camera({.05f, .05f, 1.05f}, down, 1));
+    f.integrate(camera({.05f, .05f, 1.05f}, down, 1.03f));
     const std::array<wf::Vec3, 1> cam{{{.05f, .05f, 1.05f}}}, body{{{.05f, .05f, 0}}};
 
     auto r = wf::reconstruct(f, cam, body, {.smoothing = 0});
     check(!r.ceiling && r.completed == 0, "no ceiling seen: nothing is invented above the seen space");
 
-    // A second spot 2 m along x; looking up from the first sees a ceiling at 2.45 m. The second spot's
+    // A second spot 2 m along x; looking up from the first sees a ceiling at 2.43 m. The second spot's
     // columns are open only up to the camera, and take the nearest ceiling seen.
     wf::EvidenceField g({.voxel_size = .1f, .depth_noise = 0});
-    g.integrate(camera({.05f, .05f, 1.05f}, down, 1));
-    g.integrate(camera({2.05f, .05f, 1.05f}, down, 1));
-    g.integrate(camera({.05f, .05f, 1.05f}, forward, 1.4f));
+    g.integrate(camera({.05f, .05f, 1.05f}, down, 1.03f));
+    g.integrate(camera({2.05f, .05f, 1.05f}, down, 1.03f));
+    g.integrate(camera({.05f, .05f, 1.05f}, forward, 1.38f));
     const std::array<wf::Vec3, 2> cams{{{.05f, .05f, 1.05f}, {2.05f, .05f, 1.05f}}};
     r = wf::reconstruct(g, cams, body, {.smoothing = 0});
     check(r.ceiling && std::abs(*r.ceiling - 2.4f) < 1e-4f,

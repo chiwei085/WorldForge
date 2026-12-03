@@ -1,0 +1,136 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The build environment is an image holding mcpp, its toolchains and the compiled third-party
+  # stack. It is named by what defines it, so it is built once per change of the dependencies
+  # (hours) and every other run only pulls it.
+  environment:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: name
+        run: |
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/$owner/worldforge-ci:${{ hashFiles('tools/ci/Dockerfile', 'mcpp.lock', 'third_party/index/**') }}" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: environment
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.environment.outputs.image }}-${{ matrix.arch }}
+    steps:
+      - name: Log in to the registry
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - id: have
+        run: docker manifest inspect "$IMAGE" > /dev/null && echo "yes=1" >> "$GITHUB_OUTPUT" || true
+      - uses: actions/checkout@v4
+        if: steps.have.outputs.yes != '1'
+      - name: Build and push the image
+        if: steps.have.outputs.yes != '1'
+        run: |
+          # the stack's sources, objects and toolchains need more room than the runner leaves free
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker build -f tools/ci/Dockerfile \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$IMAGE" .
+          docker push "$IMAGE"
+
+  # Formatting, unit tests, CLI checks, then the release artifacts: every push proves that a
+  # release can be cut, and a tag publishes exactly the files that were tested.
+  build:
+    needs: [environment, image]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    container:
+      image: ${{ needs.environment.outputs.image }}-${{ matrix.arch }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      HOME: /root  # where the image keeps mcpp; container jobs would point it elsewhere
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(sed -n 's/^version *= *"\(.*\)"/\1/p' mcpp.toml | head -n 1)" = "$GITHUB_REF_NAME"
+      - name: Check and package
+        run: |
+          # build where the image built: the dependencies live there, addressed by absolute path
+          git config --global --add safe.directory '*'
+          rm -rf "$GITHUB_WORKSPACE/third_party"  # the image's copy is the one its dependencies were built from
+          cp -a "$GITHUB_WORKSPACE/." /opt/wf/
+          cd /opt/wf
+          tools/check.sh
+          tools/package.sh "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  # The artifacts must run where nothing of the build exists: old and new glibc, musl, rolling releases.
+  portability:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist
+      - run: tools/smoke.sh dist
+
+  release:
+    needs: portability
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

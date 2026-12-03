@@ -3,7 +3,7 @@
 
 Usage: tools/refbuild/gen_mcpp.py [pkg...]
 """
-import collections, json, os, re, shlex, subprocess, sys
+import collections, glob, json, os, re, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -179,7 +179,7 @@ class Pkg:
     def private_symbols(self, db):
         want = {os.path.join(self.src, f) for f in self.cfg.get('private_symbols', [])}
         objs = [os.path.join(e['directory'], e['output']) for e in db if os.path.normpath(e['file']) in want]
-        nm = os.path.join(TOOLCHAIN, 'registry/data/xpkgs/xim-x-llvm/23.1.6/bin/llvm-nm')
+        nm = glob.glob(os.path.join(TOOLCHAIN, 'registry/data/xpkgs/xim-x-llvm/*/bin/llvm-nm'))[-1]
         syms = sorted({l.split()[-1] for o in objs for l in subprocess.run(
             [nm, '--defined-only', '--extern-only', o], capture_output=True, text=True, check=True).stdout.splitlines()})
         pre = f'{NS}_{self.name}_'
