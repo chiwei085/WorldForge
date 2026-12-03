@@ -23,7 +23,7 @@ jobs:
     outputs:
       image: ${{ steps.name.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: name
         run: |
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
@@ -49,7 +49,7 @@ jobs:
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - id: have
         run: docker manifest inspect "$IMAGE" > /dev/null && echo "yes=1" >> "$GITHUB_OUTPUT" || true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.have.outputs.yes != '1'
       - name: Build and push the image
         if: steps.have.outputs.yes != '1'
@@ -80,7 +80,7 @@ jobs:
     env:
       HOME: /root  # where the image keeps mcpp; container jobs would point it elsewhere
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag matches the package version
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "v$(sed -n 's/^version *= *"\(.*\)"/\1/p' mcpp.toml | head -n 1)" = "$GITHUB_REF_NAME"
@@ -93,7 +93,7 @@ jobs:
           cd /opt/wf
           tools/check.sh
           tools/package.sh "$GITHUB_WORKSPACE/dist"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch }}
           path: dist/
@@ -111,8 +111,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.arch }}
           path: dist
@@ -125,7 +125,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
