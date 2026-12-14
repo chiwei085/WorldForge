@@ -5,6 +5,16 @@ import worldforge.observation;
 import worldforge.evidence;
 import worldforge.reconstruction;
 
+namespace wf {
+// Twice the signed area of (a, b, p) in pixels (Pineda's edge function). Swapping a and b must negate it
+// exactly, so a pixel on an edge two triangles share is never rejected by both. In double the products of
+// float differences are exact (24 + 24 significand bits <= 53), leaving one rounding, so FMA contraction
+// cannot break the symmetry.
+double edge(const Vec3& a, const Vec3& b, float x, float y) {
+    return double(a[0] - x) * (b[1] - y) - double(a[1] - y) * (b[0] - x);
+}
+}
+
 export namespace wf {
 
 struct Residual {
@@ -47,11 +57,10 @@ Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> vi
                           y1 = std::min(H - 1, int(std::floor(std::max({a[1], b[1], c[1]}))));
                 for (int y = y0; y <= y1; ++y)
                     for (int x = x0; x <= x1; ++x) {
-                        const float w0 = ((b[0] - x) * (c[1] - y) - (b[1] - y) * (c[0] - x)) / area;
-                        const float w1 = ((c[0] - x) * (a[1] - y) - (c[1] - y) * (a[0] - x)) / area;
-                        const float w2 = 1 - w0 - w1;
+                        const double w0 = edge(b, c, x, y) / area, w1 = edge(c, a, x, y) / area,
+                                     w2 = edge(a, b, x, y) / area;
                         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                        const float z = 1 / (w0 / a[2] + w1 / b[2] + w2 / c[2]);  // perspective-correct
+                        const float z = float(1 / (w0 / a[2] + w1 / b[2] + w2 / c[2]));  // perspective-correct
                         const std::size_t px = std::size_t(y) * W + x;
                         if (z < zbuf[px]) zbuf[px] = z, face[px] = int(qi);
                     }
