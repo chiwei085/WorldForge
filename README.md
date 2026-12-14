@@ -1,13 +1,37 @@
 # WorldForge
 
-Observation-aware SLAM-to-Simulation compiler: turns an RTAB-Map database into a closed, textured
-scene (OpenUSD or OBJ) in which every face says whether a sensor measured it or it was inferred.
+Turns an RTAB-Map database into a simulation scene: a closed, textured OpenUSD stage with physics
+colliders, in which every face says whether a sensor measured it or it was inferred.
 
-## Install
+## Convert a map
 
-Releases carry prebuilt programs for x86-64 and AArch64 Linux that bring their own C runtime, so the
-same file runs on any distribution of that architecture (CI runs them on CentOS 7, Rocky 8, Debian 11, Ubuntu 20.04, 22.04 and 24.04, Fedora,
-openSUSE Leap, Arch and Alpine):
+**Input:** an RTAB-Map database (`rtabmap.db`) recorded with an RGB-D camera rig.
+
+**Command:** one step does the whole conversion.
+
+```sh
+./wf reconstruct map.db scene.usda
+```
+
+**Output:** `scene.usda` and `scene_albedo.png`, its texture. Keep the two files in the same
+directory.
+
+**Use:** open `scene.usda` in Isaac Sim, or in any other OpenUSD application. Coordinates are the
+map's: metres, z up. The stage holds:
+
+| Prim | What it is |
+|---|---|
+| `/World/Scene` | The textured mesh that renders. Its faces are partitioned into the `observed` and `inferred` GeomSubsets of family `evidence`. |
+| `/World/Collision` | An invisible static triangle-mesh collider (UsdPhysics) for the measured surfaces. |
+| `/World/Ground` | An invisible collider for the floor plane, where the floor was not seen. |
+
+`./wf reconstruct map.db scene.obj` writes the textured mesh as OBJ instead, with the faces grouped as
+`observed` and `inferred`. OBJ carries no colliders.
+
+### Get `wf`
+
+Releases carry prebuilt programs for x86-64 and AArch64 Linux. They bring their own C runtime, so the
+same file runs on any distribution of that architecture:
 
 ```sh
 # one executable; it unpacks itself into ~/.cache/mcpp on first run
@@ -18,83 +42,47 @@ chmod +x wf && ./wf --help
 tar -xzf wf-<version>-linux-x86_64.tar.gz && wf-<version>-linux-x86_64/wf --help
 ```
 
-`wf-<version>-linux-<arch>.sha256` beside them lists their checksums; for AArch64 take the
-`aarch64` files.
+`wf-<version>-linux-<arch>.sha256` beside them lists their checksums; for AArch64 take the `aarch64`
+files. To build it yourself, see [docs/development.md](docs/development.md).
 
-## Build
-
-WorldForge is C++23 modules, built with [mcpp](https://github.com/mcpp-community/mcpp). The
-third-party stack (OpenCV, PCL, RTAB-Map core, Boost) is built from source by the same toolchain
-through the index in `third_party/index`.
-
-```sh
-mcpp build --release
-mcpp run --release wf -- --help
-```
-
-## Use
-
-```sh
-wf ingest map.db                      # what the database holds
-wf evidence map.db [occupied.ply]     # the evidence field, optionally its solid voxels
-wf reconstruct map.db scene.usda      # textured scene: .usda or .obj, plus scene_albedo.png
-wf residual map.db                    # how well the scene reproduces the depth it was built from
-```
-
-Coordinates are the map's: metres, z up. In USD the faces are partitioned into the `observed` and
-`inferred` GeomSubsets of family `evidence`, and in OBJ into groups of the same names.
-
-The USD also holds invisible static triangle-mesh colliders (UsdPhysics), after Wanderland
-(arXiv 2511.20620): `/World/Collision` is Marching Cubes over the truncated signed distance field, as
-nvblox and voxblox mesh depth-camera maps, with connected pieces of fewer than 50 triangles dropped;
-`/World/Ground` is the floor plane under it, fitted by RANSAC (RTAB-Map's `util3d::extractPlane`), since
-the surface is open where the floor was not seen. The scene is built from the sensor data
-alone: nothing in it depends on the platform that carried the cameras.
-
-### Inputs that are yours to set
+### Options
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--voxel` | 0.05 | Voxel size in metres: the resolution of the geometry. |
 | `--depth-noise` | 0.002 | Depth std-dev at 1 m in metres, growing with depth squared, as for stereo and structured-light cameras (disparity noise / focal length / baseline). A property of the sensor: take it from the datasheet. |
-| `ceiling_m` (reconstruct) | nearest seen | Ceiling height where none was seen. |
+| `ceiling_m` | nearest seen | Ceiling z in metres where none was seen: `./wf reconstruct map.db scene.usda 2.5`. |
 
-Everything else is derived from these two: the reading weight is the probability that its error stays
-within a voxel, surfaces are placed out to the depth where the noise outgrows the fusion band (the
-voxel diagonal), and rays are sampled at two per voxel.
+Everything else is derived from these, as described in [docs/how-it-works.md](docs/how-it-works.md).
 
-## How it works
-
-1. **Evidence** (`src/evidence.cppm`): every view measures every voxel centre it sees once, as the
-   signed distance to the surface along the ray nearest the centre (averaged by inverse variance;
-   space seen free beyond the band is +truncation). A voxel is free or solid by the
-   side most views saw its centre on (the sign of the median, robust to reflections that overshoot),
-   and unknown until a correct reading is more likely than not.
-2. **Reconstruction** (`src/reconstruction.cppm`): the free space reachable from the cameras, above
-   the floor under the lowest camera, closed into a watertight triangle mesh by Marching Cubes, as
-   Curless & Levoy (1996) fill holes. Crossings are placed by the signed distances; faces against
-   measured surface are `observed`, the rest `inferred`. Columns that never saw their ceiling take the
-   nearest ceiling that was seen.
-3. **Texture** (`src/texture.cppm`): each observed face is painted from the views that see it,
-   exposure-equalised. Inferred faces take the nearest colour.
-
-## Limits
+### Limits
 
 - One horizontal floor: ramps and several storeys are not supported.
 - RGB-D rigs only. Stereo rigs are rejected, and the noise model does not describe ToF or lidar.
 - Static scenes: something that moves is kept or dropped by the majority of views.
 - Structures thinner than the fusion band (1.7 voxels) thicken or merge.
-- `wf residual` measures self-consistency, not accuracy against ground truth.
+- The scene is only as consistent as the map's poses and camera calibration. Views that disagree
+  about where a surface is blur it or lose it.
 
-## Checks
+## When a scene looks wrong
+
+These commands are for investigating; none is needed to convert a map.
 
 ```sh
-tools/check.sh                                # formatting, unit tests, CLI
-WF_TEST_DB=/path/to/rtabmap.db tools/check.sh # also the pipeline on a real map
-tools/package.sh && tools/smoke.sh            # the release artifacts, run in other distributions (docker)
-OMNI_KIT_ACCEPT_EULA=YES <isaac-sim python> tools/isaac_check.py scene.usda  # boxes dropped on the floor rest on it
+./wf ingest map.db                   # a summary of what the database holds: nodes, views, depth, poses
+./wf evidence map.db [occupied.ply]  # the evidence field, optionally its solid voxels as a point cloud
+./wf residual map.db                 # how well a reconstruction reproduces the depth it was built from
 ```
 
-CI runs all three on every push, for x86-64 and AArch64, inside an image that already holds the
-compiled third-party stack (`tools/ci/Dockerfile`; rebuilt only when the dependencies change).
-Pushing a tag `v<version>` that matches `mcpp.toml` publishes the tested artifacts as a GitHub release.
+`residual` rebuilds the mesh from the database, with `--voxel` and `--depth-noise` as given; it does
+not read an exported scene. It measures self-consistency, not accuracy against ground truth.
+
+## More
+
+| Purpose | Where |
+|---|---|
+| Convert a map | `wf reconstruct`, above |
+| Investigate an input or a reconstruction | `wf ingest`, `wf evidence`, `wf residual`, above |
+| How the scene is built | [docs/how-it-works.md](docs/how-it-works.md) |
+| Change the code and check it | [docs/development.md](docs/development.md): `mcpp build`, `tools/check.sh` |
+| Maintain the dependencies and publish releases | [docs/development.md](docs/development.md): packaging, smoke tests, reference build, CI |
