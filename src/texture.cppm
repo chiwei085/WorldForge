@@ -9,16 +9,16 @@ export namespace wf {
 
 struct Texture {
     Image<std::uint8_t> atlas;                            // BGR
-    std::vector<std::array<std::array<float, 2>, 4>> uv;  // per quad corner; origin bottom-left
-    std::vector<int> source;                              // per quad: index of its best view, or -1
-    std::size_t flat = 0;                    // observed quads filled with the mean colour of views that saw the spot
-    std::size_t filled = 0;                  // inferred quads coloured from their neighbours
+    std::vector<std::array<std::array<float, 2>, 3>> uv;  // per triangle corner; origin bottom-left
+    std::vector<int> source;                              // per triangle: best view index; -1 if none
+    std::size_t flat = 0;    // observed triangles filled from centre samples instead of projected texture
+    std::size_t filled = 0;  // inferred triangles coloured from their neighbours
     std::vector<std::array<float, 3>> gain;  // per view, BGR: colour correction applied
 };
 
 struct TextureParams {
-    int texels = 8;  // per quad side: output resolution
-    int blend = 4;   // views blended per quad: memory and paint time grow with it
+    int texels = 8;  // texels along each leg of a triangle's atlas tile
+    int blend = 4;   // maximum views blended per triangle
 };
 
 namespace detail {
@@ -26,22 +26,20 @@ inline Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1]
 inline float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 }
 
-// `f` is the field `m` was reconstructed from: a view sees a point where its depth agrees within the
-// band that fused readings into the surface, out to the depth the field trusts.
-// `views` is called twice (select, then paint) and must yield the same views in the same order.
+// `f` must be the field used to reconstruct `m`; its band and range determine visibility tolerance.
+// `views` is called twice and must yield the same views in the same order.
 Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::generator<View>()>& views,
                 const TextureParams& p = {}) {
     using namespace detail;
-    const std::size_t n = m.quads.size();
-    const std::vector<Vec3> normal = quad_normals(m);
+    const std::size_t n = m.triangles.size();
+    const std::vector<Vec3> normal = face_normals(m);
     std::vector<Vec3> center(n);
     for (std::size_t i = 0; i < n; ++i)
-        for (int j : m.quads[i])
-            for (int k = 0; k < 3; ++k) center[i][k] += m.vertices[j][k] / 4;
+        for (int j : m.triangles[i])
+            for (int k = 0; k < 3; ++k) center[i][k] += m.vertices[j][k] / 3;
     auto observed = [&](std::size_t i) { return m.kind[i] == FaceKind::observed; };
     const float tau = f.truncation(), far = f.max_range(), side = f.params().voxel_size;
 
-    // Select: the best views per observed quad, with the colour each saw at the quad's centre.
     struct Pick {
         float score;
         int view;
@@ -68,7 +66,7 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
                 const float dist = std::sqrt(dot(to_eye, to_eye)), cos = dot(normal[i], to_eye) / dist;
                 std::array<float, 3> bgr;
                 for (int c = 0; c < 3; ++c) bgr[c] = v.color.at(u, w, std::min(c, v.color.channels - 1));
-                // Foreshortened to under a pixel: the view saw the spot, not this face of it.
+                // Subpixel faces provide a centre colour but cannot support projected texture.
                 if (cos * side * std::min(k.fx, k.fy) < pc[2]) {
                     if (std::abs(d - pc[2]) <= tau) {
                         for (int c = 0; c < 3; ++c) spot[i][c] += bgr[c];
@@ -90,9 +88,8 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
     t.source.resize(n);
     for (std::size_t i = 0; i < n; ++i) t.source[i] = picks[i].empty() ? -1 : picks[i].front().view;
 
-    // Exposure is a factor per view, so logs add: log I_qv + e_v ≈ log A_q for every quad q seen by
-    // several views; least squares by alternating means, with mean e = 0. Clipped samples say
-    // nothing, and a gain change under one 8-bit level cannot show.
+    // Fit log I_qv + e_v ≈ log A_q with mean e = 0 to fix exposure scale.
+    // Clipped samples cannot constrain gains; changes below one 8-bit level are negligible.
     t.gain.assign(nviews, {1, 1, 1});
     for (int c = 0; c < 3; ++c) {
         auto usable = [&](const Pick& pk) { return pk.bgr[c] > 0 && pk.bgr[c] < 255; };
@@ -125,11 +122,10 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
         for (int v = 0; v < nviews; ++v) t.gain[v][c] = float(std::exp(e[v]));
     }
 
-    // Appearance completion: inferred quads take the colour of the nearest coloured ones, ring by ring
-    // (geometry stays inferred).
-    std::vector<std::vector<std::size_t>> vertex_quads(m.vertices.size());
+    // Colour propagation does not change inferred geometry labels.
+    std::vector<std::vector<std::size_t>> vertex_faces(m.vertices.size());
     for (std::size_t i = 0; i < n; ++i)
-        for (int j : m.quads[i]) vertex_quads[j].push_back(i);
+        for (int j : m.triangles[i]) vertex_faces[j].push_back(i);
     std::vector<int> ring(n, -1);  // 0: coloured from views
     std::vector<std::vector<std::size_t>> rings(1);
     for (std::size_t i = 0; i < n; ++i)
@@ -137,12 +133,12 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
     for (std::size_t r = 1; !rings.back().empty(); ++r) {
         rings.emplace_back();
         for (std::size_t i : rings[r - 1])
-            for (int j : m.quads[i])
-                for (std::size_t k : vertex_quads[j])
+            for (int j : m.triangles[i])
+                for (std::size_t k : vertex_faces[j])
                     if (ring[k] < 0 && m.kind[k] == FaceKind::inferred) ring[k] = int(r), rings[r].push_back(k);
     }
 
-    // Atlas: tile 0 is the shared neutral tile; coloured quads get tiles 1..N in quad order.
+    // Tile 0 is shared neutral; each coloured triangle occupies its own tile below the diagonal.
     const int T = p.texels, P = T + 2;  // 1-texel border so bilinear filtering never bleeds
     std::vector<int> tile(n, 0);
     int tiles = 1;
@@ -156,8 +152,8 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
     };
     for (std::size_t i = 0; i < n; ++i) {
         const int tx = tile[i] % cols * P, ty = tile[i] / cols * P;
-        constexpr int cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
-        for (int c = 0; c < 4; ++c)
+        constexpr int cu[3] = {0, 1, 0}, cv[3] = {0, 0, 1};
+        for (int c = 0; c < 3; ++c)
             t.uv[i][c] = {float(tx + 1 + cu[c] * T) / t.atlas.width, 1 - float(ty + 1 + cv[c] * T) / t.atlas.height};
     }
     auto fill = [&](std::size_t i, const std::array<float, 3>& bgr) {
@@ -172,8 +168,7 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
             fill(i, {spot[i][0] / spot[i][3], spot[i][1] / spot[i][3], spot[i][2] / spot[i][3]});
         }
 
-    // Paint: a quad's tile accumulates from each of its views, and is written out and freed after
-    // the last of them.
+    // Release tile accumulators after their last view to limit memory use.
     std::vector<std::vector<std::size_t>> by_view(nviews);
     std::vector<int> last(n, -1);
     for (std::size_t i = 0; i < n; ++i)
@@ -188,7 +183,7 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
         const auto& k = v.intrinsics;
         const auto& img = v.color;
         const auto& g = t.gain[view];
-        auto sample = [&](float x, float y, int ch) {  // bilinear, clamped
+        auto sample = [&](float x, float y, int ch) {
             x = std::clamp(x - .5f, 0.f, img.width - 1.f), y = std::clamp(y - .5f, 0.f, img.height - 1.f);
             const int x0 = int(x), y0 = int(y), x1 = std::min(x0 + 1, img.width - 1),
                       y1 = std::min(y0 + 1, img.height - 1);
@@ -200,14 +195,14 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
         for (std::size_t i : by_view[view]) {
             auto& acc = open[tile[i]];
             if (!acc) acc = std::make_unique<std::array<float, 4>[]>(std::size_t(P) * P);
-            const auto& q = m.quads[i];
-            const auto &a = m.vertices[q[0]], &b = m.vertices[q[1]], &c = m.vertices[q[2]], &d = m.vertices[q[3]];
+            const auto& q = m.triangles[i];
+            const auto &a = m.vertices[q[0]], &b = m.vertices[q[1]], &c = m.vertices[q[2]];
+            // Texels past the diagonal extend the triangle's plane: the border the filter reads.
             for (int y = 0; y < P; ++y)
                 for (int x = 0; x < P; ++x) {
-                    const float s = (x - .5f) / T, r = (y - .5f) / T;  // quad parameters of the texel centre
+                    const float s = (x - .5f) / T, r = (y - .5f) / T;  // along a->b and a->c
                     Vec3 w;
-                    for (int j = 0; j < 3; ++j)
-                        w[j] = (1 - s) * (1 - r) * a[j] + s * (1 - r) * b[j] + s * r * c[j] + (1 - s) * r * d[j];
+                    for (int j = 0; j < 3; ++j) w[j] = a[j] + s * (b[j] - a[j]) + r * (c[j] - a[j]);
                     const Vec3 pc = cam_from_world * w;
                     if (pc[2] <= 0 || pc[2] > far) continue;
                     const float u = k.fx * pc[0] / pc[2] + k.cx, vv = k.fy * pc[1] / pc[2] + k.cy;
@@ -216,7 +211,7 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
                     const float dist = std::sqrt(dot(to_eye, to_eye)), cos = dot(normal[i], to_eye) / dist;
                     if (cos * side * std::min(k.fx, k.fy) < pc[2]) continue;
                     const float depth = v.depth.at(int(u), int(vv));
-                    if (depth <= 0 || std::abs(depth - pc[2]) > tau / cos) continue;  // this texel is hidden
+                    if (depth <= 0 || std::abs(depth - pc[2]) > tau / cos) continue;
                     const float weight = cos / (dist * dist);
                     auto& px = acc[std::size_t(y) * P + x];
                     for (int ch = 0; ch < 3; ++ch) px[ch] += weight * g[ch] * sample(u, vv, ch);
@@ -227,7 +222,7 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
             for (const auto& px : std::span(acc.get(), std::size_t(P) * P))
                 if (px[3] > 0)
                     for (int ch = 0; ch < 4; ++ch) mean[ch] += ch < 3 ? px[ch] / px[3] : 1;
-            if (mean[3] == 0) {  // nothing survived the per-texel checks: the centre samples
+            if (mean[3] == 0) {  // Fall back to the best view's centre sample if no texel survives.
                 const auto& pk = picks[i].front();
                 fill(i,
                      {pk.bgr[0] * t.gain[pk.view][0], pk.bgr[1] * t.gain[pk.view][1], pk.bgr[2] * t.gain[pk.view][2]});
@@ -251,8 +246,8 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
     for (std::size_t r = 1; r < rings.size(); ++r)
         for (std::size_t i : rings[r]) {
             std::array<float, 4> c{};
-            for (int j : m.quads[i])
-                for (std::size_t k : vertex_quads[j])
+            for (int j : m.triangles[i])
+                for (std::size_t k : vertex_faces[j])
                     if (ring[k] >= 0 && ring[k] < int(r))
                         for (int ch = 0; ch < 4; ++ch) c[ch] += ch < 3 ? mean[k][ch] : 1;
             for (int ch = 0; ch < 3; ++ch) mean[i][ch] = c[ch] / c[3];

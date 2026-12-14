@@ -44,6 +44,13 @@ wf residual map.db                    # how well the scene reproduces the depth 
 Coordinates are the map's: metres, z up. In USD the faces are partitioned into the `observed` and
 `inferred` GeomSubsets of family `evidence`, and in OBJ into groups of the same names.
 
+The USD also holds invisible static triangle-mesh colliders (UsdPhysics), after Wanderland
+(arXiv 2511.20620): `/World/Collision` is Marching Cubes over the truncated signed distance field, as
+nvblox and voxblox mesh depth-camera maps, with connected pieces of fewer than 50 triangles dropped;
+`/World/Ground` is the floor plane under it, fitted by RANSAC (RTAB-Map's `util3d::extractPlane`), since
+the surface is open where the floor was not seen. The scene is built from the sensor data
+alone: nothing in it depends on the platform that carried the cameras.
+
 ### Inputs that are yours to set
 
 | Option | Default | Meaning |
@@ -59,13 +66,15 @@ voxel diagonal), and rays are sampled at two per voxel.
 ## How it works
 
 1. **Evidence** (`src/evidence.cppm`): every view measures every voxel centre it sees once, as the
-   signed distance to the surface along the ray nearest the centre. A voxel is free or solid by the
+   signed distance to the surface along the ray nearest the centre (averaged by inverse variance;
+   space seen free beyond the band is +truncation). A voxel is free or solid by the
    side most views saw its centre on (the sign of the median, robust to reflections that overshoot),
    and unknown until a correct reading is more likely than not.
 2. **Reconstruction** (`src/reconstruction.cppm`): the free space reachable from the cameras, above
-   the floor the robot stands on, closed into a watertight quad mesh. Faces against measured surface
-   are `observed` and placed by the signed distances. The rest are `inferred`. Columns that never saw
-   their ceiling take the nearest ceiling that was seen.
+   the floor under the lowest camera, closed into a watertight triangle mesh by Marching Cubes, as
+   Curless & Levoy (1996) fill holes. Crossings are placed by the signed distances; faces against
+   measured surface are `observed`, the rest `inferred`. Columns that never saw their ceiling take the
+   nearest ceiling that was seen.
 3. **Texture** (`src/texture.cppm`): each observed face is painted from the views that see it,
    exposure-equalised. Inferred faces take the nearest colour.
 
@@ -83,6 +92,7 @@ voxel diagonal), and rays are sampled at two per voxel.
 tools/check.sh                                # formatting, unit tests, CLI
 WF_TEST_DB=/path/to/rtabmap.db tools/check.sh # also the pipeline on a real map
 tools/package.sh && tools/smoke.sh            # the release artifacts, run in other distributions (docker)
+OMNI_KIT_ACCEPT_EULA=YES <isaac-sim python> tools/isaac_check.py scene.usda  # boxes dropped on the floor rest on it
 ```
 
 CI runs all three on every push, for x86-64 and AArch64, inside an image that already holds the

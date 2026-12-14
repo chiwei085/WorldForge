@@ -85,15 +85,14 @@ int reconstruct(const std::filesystem::path& path, const std::filesystem::path& 
     auto db = wf::ingest::RtabmapDb::open(path);
     if (!db) return std::println(std::cerr, "wf: {}", db.error()), 1;
     wf::EvidenceField field(params);
-    std::vector<wf::Vec3> cameras, bodies;
+    std::vector<wf::Vec3> cameras;
     for (const wf::View& v : db->views()) {
         field.integrate(v);
         cameras.push_back(v.world_from_camera.translation());
-        bodies.push_back(v.world_from_body.translation());
     }
     std::println("[{:5.1f} s] evidence: {} views, {} voxels", lap(), field.views(), field.observed());
 
-    auto r = wf::reconstruct(field, cameras, bodies, {.ceiling = ceiling});
+    auto r = wf::reconstruct(field, cameras, {.ceiling = ceiling});
     auto& m = r.mesh;
     auto pct = [&](std::size_t x) { return 100.0 * x / r.free; };
     if (r.floor)
@@ -102,20 +101,26 @@ int reconstruct(const std::filesystem::path& path, const std::filesystem::path& 
     std::println("           free voxels {}: below floor {:.1f}%, orphaned {:.1f}%, closed gaps {:.1f}%; completed {}",
                  r.free, pct(r.below_floor), pct(r.orphaned), pct(r.gaps), r.completed);
     const auto observed = std::ranges::count(m.kind, wf::FaceKind::observed);
-    std::println("[{:5.1f} s] mesh: {} vertices, {} quads, {:.1f}% observed", lap(), m.vertices.size(), m.quads.size(),
-                 100.0 * observed / m.quads.size());
+    std::println("[{:5.1f} s] mesh: {} vertices, {} triangles, {:.1f}% observed", lap(), m.vertices.size(),
+                 m.triangles.size(), 100.0 * observed / m.triangles.size());
+    const auto c = wf::collision(field, cameras);
+    std::println("[{:5.1f} s] collision: {} triangles; {} in small pieces dropped", lap(), c.mesh.triangles.size(),
+                 c.dropped);
+    if (const auto& g = c.ground)
+        std::println("           ground plane: z {:.3f} m at the map origin, tilted {:.2f} deg", -(*g)[3] / (*g)[2],
+                     std::acos((*g)[2]) * 180 / std::numbers::pi);
 
     auto t = wf::texture(m, field, [&] { return db->views(); });
     const auto painted = std::ranges::count_if(t.source, [](int s) { return s >= 0; });
     std::println(
-        "[{:5.1f} s] texture: {}x{} atlas; observed quads: {:.1f}% painted, {:.1f}% flat colour; {} inferred filled",
+        "[{:5.1f} s] texture: {}x{} atlas; observed triangles: {:.1f}% painted, {:.1f}% flat colour; {} inferred filled",
         lap(), t.atlas.width, t.atlas.height, 100.0 * painted / observed, 100.0 * t.flat / observed, t.filled);
     if (const auto g = t.gain | std::views::join; !t.gain.empty())
         std::println("           exposure gains {:.2f}..{:.2f}", std::ranges::min(g), std::ranges::max(g));
     if (obj.extension() == ".obj")
         wf::write_obj(obj, m, t);
     else
-        wf::write_usd(obj, m, t);
+        wf::write_usd(obj, m, t, c.mesh, c.ground);
     std::println("[{:5.1f} s] wrote {}", lap(), obj.string());
     return 0;
 }
@@ -124,13 +129,12 @@ int residual(const std::filesystem::path& path, const wf::EvidenceParams& params
     auto db = wf::ingest::RtabmapDb::open(path);
     if (!db) return std::println(std::cerr, "wf: {}", db.error()), 1;
     wf::EvidenceField field(params);
-    std::vector<wf::Vec3> cameras, bodies;
+    std::vector<wf::Vec3> cameras;
     for (const wf::View& v : db->views()) {
         field.integrate(v);
         cameras.push_back(v.world_from_camera.translation());
-        bodies.push_back(v.world_from_body.translation());
     }
-    const auto mesh = wf::reconstruct(field, cameras, bodies).mesh;
+    const auto mesh = wf::reconstruct(field, cameras).mesh;
     auto sampled = [&]() -> std::generator<wf::View> {
         int i = 0;
         for (wf::View&& v : db->views())
