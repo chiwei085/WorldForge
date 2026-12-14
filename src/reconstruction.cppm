@@ -1,5 +1,6 @@
 module;
 #include <boost/unordered/unordered_flat_map.hpp>
+#include <pcl/surface/marching_cubes.h>
 
 export module worldforge.reconstruction;
 
@@ -9,7 +10,6 @@ import worldforge.evidence;
 
 export namespace wf {
 
-// Where a face's geometry comes from.
 enum class FaceKind : std::uint8_t {
     observed,  // against measured surface
     inferred,  // closes off space no sensor saw
@@ -17,35 +17,27 @@ enum class FaceKind : std::uint8_t {
 
 struct Mesh {
     std::vector<Vec3> vertices;
-    std::vector<std::array<int, 4>> quads;  // counter-clockwise seen from the free side
-    std::vector<FaceKind> kind;             // per quad
+    std::vector<std::array<int, 3>> triangles;  // counter-clockwise seen from the free side
+    std::vector<FaceKind> kind;                 // per triangle
 };
 
-std::vector<Vec3> quad_normals(const Mesh& m) {
-    const std::size_t n = m.quads.size();
-    std::vector<Vec3> qn(n), vn(m.vertices.size(), Vec3{});
-    for (std::size_t i = 0; i < n; ++i) {
-        const auto& q = m.quads[i];
-        const auto &a = m.vertices[q[0]], &b = m.vertices[q[1]], &c = m.vertices[q[2]], &d = m.vertices[q[3]];
-        const Vec3 u{c[0] - a[0], c[1] - a[1], c[2] - a[2]}, w{d[0] - b[0], d[1] - b[1], d[2] - b[2]};
+// Unit normals, toward the free side; zero for degenerate triangles.
+std::vector<Vec3> face_normals(const Mesh& m) {
+    std::vector<Vec3> n(m.triangles.size());
+    for (std::size_t i = 0; i < n.size(); ++i) {
+        const auto &a = m.vertices[m.triangles[i][0]], &b = m.vertices[m.triangles[i][1]],
+                   &c = m.vertices[m.triangles[i][2]];
+        const Vec3 u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
         const Vec3 x{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
-        for (int j : q)
-            for (int k = 0; k < 3; ++k) vn[j][k] += x[k];
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-        Vec3 x{};
-        for (int j : m.quads[i])
-            for (int k = 0; k < 3; ++k) x[k] += vn[j][k];
         const float len = std::hypot(x[0], x[1], x[2]);
-        for (int k = 0; k < 3; ++k) qn[i][k] = len > 0 ? x[k] / len : 0;
+        for (int k = 0; k < 3; ++k) n[i][k] = len > 0 ? x[k] / len : 0;
     }
-    return qn;
+    return n;
 }
 
 struct ReconstructParams {
-    int smoothing = 5;             // Laplacian iterations for vertices the TSDF does not place
-    bool close_gaps = true;        // close free space thinner than 3 voxels (seen through a slit)
-    std::optional<float> ceiling;  // metres, everywhere; default: the nearest ceiling seen (see reconstruct)
+    bool close_gaps = true;        // close free space thinner than 3 voxels
+    std::optional<float> ceiling;  // metres; default: nearest observed ceiling across the open floor plan
 };
 
 struct Reconstruction {
@@ -60,26 +52,24 @@ struct Reconstruction {
     std::size_t uncapped = 0;   // open columns no seen ceiling connects to, left as observed
 };
 
-// The solid layer under the floor's surface: at or below the highest body origin (the robot stands
-// on the floor), the layer with the most surface facing up.
-// Assumes one horizontal floor; ramps and multiple levels are unsupported.
-std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> bodies) {
-    if (bodies.empty()) return std::nullopt;
-    const int hi = f.voxel_of(*std::ranges::max_element(bodies, {}, [](const Vec3& b) { return b[2]; }))[2];
+// Assumes one horizontal floor below every camera; ramps and multiple levels are unsupported.
+// Returns the occupied layer with the most free voxels directly above it, or nullopt if none exists.
+std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> cameras) {
+    if (cameras.empty()) return std::nullopt;
+    const int lo = f.voxel_of(*std::ranges::min_element(cameras, {}, [](const Vec3& c) { return c[2]; }))[2];
     std::map<int, std::size_t> layers;
     for (auto [v, e] : f.cells())
-        if (v[2] <= hi && f.state(e) == Occupancy::occupied && f.state(Voxel{v[0], v[1], v[2] + 1}) == Occupancy::free)
+        if (v[2] < lo && f.state(e) == Occupancy::occupied && f.state(Voxel{v[0], v[1], v[2] + 1}) == Occupancy::free)
             ++layers[v[2]];
     if (layers.empty()) return std::nullopt;
     return std::ranges::max_element(layers, {}, [](const auto& l) { return l.second; })->first;
 }
 
 // Below-floor readings are treated as reflections; unreachable free space is discarded.
-Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras, std::span<const Vec3> bodies,
-                           const ReconstructParams& p = {}) {
+Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras, const ReconstructParams& p = {}) {
     using enum Occupancy;
     using Set = std::unordered_set<std::uint64_t>;
-    const auto floor = floor_layer(f, bodies);
+    const auto floor = floor_layer(f, cameras);
     auto under = [&](const Voxel& v) { return floor && v[2] <= *floor; };
     constexpr std::array<Voxel, 6> nbr{{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
     auto add = [](Voxel v, const Voxel& d) { return Voxel{v[0] + d[0], v[1] + d[1], v[2] + d[2]}; };
@@ -109,7 +99,7 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
         if (f.state(e) == free) ++r.free, r.below_floor += under(v);
     r.orphaned = r.free - r.below_floor - space.size();
 
-    // Morphological opening preserves camera positions as known free space.
+    // Preserve camera positions as free seeds during morphological opening.
     if (p.close_gaps) {
         Set core;
         for (auto k : space) {
@@ -126,10 +116,8 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
         space = std::move(opened);
     }
 
-    // Ceiling, from positive evidence only: where a column's open space ends at observed surface above
-    // every camera, that is the ceiling there. Other columns take the ceiling of the nearest such
-    // column across the open floor plan, and are completed up to it through unknown voxels.
-    // shortcut: one column's reading stands for its neighbourhood unaveraged, pool if lids come out rough.
+    // Without an override, only observed surfaces above every camera seed ceiling completion.
+    // shortcut: propagate individual column heights without averaging, pool if ceilings become rough.
     if (floor && !space.empty()) {
         boost::unordered_flat_map<std::uint64_t, int> column_top;  // (x, y, 0) -> highest open z
         for (auto k : space) {
@@ -179,65 +167,55 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
         }
     }
 
-    // Faces between open space and the rest; the TSDF zero crossing between the two voxel centres
-    // offsets each face along its axis, and vertices take the mean offset per axis.
-    Mesh& m = r.mesh;
-    boost::unordered_flat_map<std::uint64_t, int> corner;  // lattice corner -> vertex
-    std::vector<std::array<float, 3>> shift_sum;
-    std::vector<std::array<int, 3>> shift_n;
-    auto vertex = [&](const Voxel& c) {
-        auto [it, fresh] = corner.try_emplace(voxel_key(c), int(m.vertices.size()));
-        if (fresh) m.vertices.push_back({c[0] * s, c[1] * s, c[2] * s}), shift_sum.push_back({}), shift_n.push_back({});
-        return it->second;
+    // Everything outside carved free space is inside, so unknown regions close the surface.
+    // Corner order must match pcl::MarchingCubes tables; cubes span voxel centres.
+    auto corner = [](const Voxel& c, int i) {
+        return Voxel{c[0] + ((i & 1) ^ (i >> 1 & 1)), c[1] + (i >> 2 & 1), c[2] + (i >> 1 & 1)};
     };
+    constexpr int edge[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                                 {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    Set cubes;
     for (auto k : space) {
         const Voxel v = voxel_unkey(k);
-        for (int a = 0; a < 3; ++a)
-            for (int dir : {-1, 1}) {
-                Voxel n = v;
-                n[a] += dir;
-                if (has(space, n)) continue;
-                const int b = (a + 1) % 3, c = (a + 2) % 3;
-                Voxel o = v;
-                o[a] += dir > 0;
-                std::array<int, 4> q;
-                constexpr int du[4] = {0, 1, 1, 0}, dv[4] = {0, 0, 1, 1};
-                for (int i = 0; i < 4; ++i) {
-                    Voxel p = o;
-                    p[b] += du[i], p[c] += dv[i];
-                    q[i] = vertex(p);
-                }
-                if (dir > 0) std::ranges::reverse(q);  // CCW about +a; normal must face v, i.e. -dir
-                m.quads.push_back(q);
-                const bool seen = under(n) ? f.state(n) != unknown : f.state(n) == occupied;
-                m.kind.push_back(seen ? FaceKind::observed : FaceKind::inferred);
-                const Evidence ea = f.evidence(v), eb = f.evidence(n);
-                if (ea.sdf_weight == 0 || eb.sdf_weight == 0 || ea.sdf <= eb.sdf) continue;
-                const float t = std::clamp(ea.sdf / (ea.sdf - eb.sdf), 0.f, 1.f);
-                for (int j : q) shift_sum[j][a] += (t - .5f) * s * dir, ++shift_n[j][a];
-            }
+        for (int i = 0; i < 8; ++i) cubes.insert(voxel_key({v[0] - (i & 1), v[1] - (i >> 1 & 1), v[2] - (i >> 2 & 1)}));
     }
-
-    for (std::size_t i = 0; i < m.vertices.size(); ++i)
-        for (int a = 0; a < 3; ++a)
-            if (shift_n[i][a]) m.vertices[i][a] += shift_sum[i][a] / shift_n[i][a];
-
-    // Smooth the staircase along every axis no measurement placed (inferred closure, and the
-    // free axes of measured vertices), within half a voxel of the lattice corner.
-    std::vector<std::vector<int>> adj(m.vertices.size());
-    for (const auto& q : m.quads)
-        for (int i = 0; i < 4; ++i) adj[q[i]].push_back(q[(i + 1) % 4]), adj[q[(i + 1) % 4]].push_back(q[i]);
-    const auto lattice = m.vertices;
-    for (int it = 0; it < p.smoothing; ++it) {
-        auto next = m.vertices;
-        for (std::size_t i = 0; i < next.size(); ++i) {
-            Vec3 mean{};
-            for (int j : adj[i])
-                for (int a = 0; a < 3; ++a) mean[a] += m.vertices[j][a] / adj[i].size();
-            for (int a = 0; a < 3; ++a)
-                if (!shift_n[i][a]) next[i][a] = std::clamp(mean[a], lattice[i][a] - s / 2, lattice[i][a] + s / 2);
+    auto inside = [&](const Voxel& v) { return !has(space, v); };
+    Mesh& m = r.mesh;
+    boost::unordered_flat_map<std::uint64_t, int> at;  // edge, by its midpoint in half voxels -> vertex
+    std::vector<bool> seen;  // per vertex: placed by the distance, or its inside corner was measured
+    for (auto k : cubes) {
+        const Voxel c = voxel_unkey(k);
+        int index = 0;
+        for (int i = 0; i < 8; ++i) index |= inside(corner(c, i)) << i;
+        if (index == 0 || index == 255) continue;
+        // Both cubes sharing an edge compute the same point.
+        auto vertex = [&](int i, int j) {
+            Voxel a = corner(c, i), b = corner(c, j);
+            if (inside(a)) std::swap(a, b);  // a outside, b inside
+            auto [it, fresh] =
+                at.try_emplace(voxel_key({a[0] + b[0], a[1] + b[1], a[2] + b[2]}), int(m.vertices.size()));
+            if (fresh) {
+                float t = .5f;
+                const auto da = f.distance(a), db = f.distance(b);
+                // Clamp the TSDF zero to the edge; use its midpoint if distance does not decrease inward.
+                const bool measured = da && db && *da > *db;
+                if (measured) t = std::clamp(*da / (*da - *db), 0.f, 1.f);
+                const Vec3 pa = f.center(a), pb = f.center(b);
+                m.vertices.push_back(
+                    {pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1]), pa[2] + t * (pb[2] - pa[2])});
+                seen.push_back(measured || (under(b) ? f.state(b) != unknown : f.state(b) == occupied));
+            }
+            return it->second;
+        };
+        for (int i = 0; pcl::triTable[index][i] != -1; i += 3) {
+            std::array<int, 3> t;
+            for (int j = 0; j < 3; ++j) {
+                const auto& e = edge[pcl::triTable[index][i + j]];
+                t[j] = vertex(e[0], e[1]);
+            }
+            m.triangles.push_back(t);
+            m.kind.push_back(seen[t[0]] && seen[t[1]] && seen[t[2]] ? FaceKind::observed : FaceKind::inferred);
         }
-        m.vertices = std::move(next);
     }
     return r;
 }

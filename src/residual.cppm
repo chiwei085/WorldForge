@@ -14,10 +14,9 @@ struct Residual {
     float within_voxel = 0;    // share of the covered readings no farther than a voxel from the mesh
 };
 
-// How well the mesh reproduces depth images, typically the ones it was built from: self-consistency,
-// not accuracy against ground truth.
+// With the reconstruction's input views, this measures self-consistency rather than ground-truth accuracy.
 Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> views) {
-    const std::vector<Vec3> normal = quad_normals(m);
+    const std::vector<Vec3> normal = face_normals(m);
     const float s = f.params().voxel_size, far = f.max_range();
     Residual r;
     std::vector<float> dist;
@@ -28,17 +27,18 @@ Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> vi
         const Pose cam_from_world = v.world_from_camera.inverse();
         std::vector<float> zbuf(std::size_t(W) * H, std::numeric_limits<float>::infinity());
         std::vector<int> face(std::size_t(W) * H, -1);
-        for (std::size_t qi = 0; qi < m.quads.size(); ++qi) {
-            std::array<Vec3, 4> p;  // pixel x, pixel y, depth
+        for (std::size_t qi = 0; qi < m.triangles.size(); ++qi) {
+            std::array<Vec3, 3> p;  // pixel x, pixel y, depth
             bool ahead = true;
-            for (int i = 0; i < 4; ++i) {
-                const Vec3 c = cam_from_world * m.vertices[m.quads[qi][i]];
+            for (int i = 0; i < 3; ++i) {
+                const Vec3 c = cam_from_world * m.vertices[m.triangles[qi][i]];
                 ahead &= c[2] > 0;
                 p[i] = {k.fx * c[0] / c[2] + k.cx, k.fy * c[1] / c[2] + k.cy, c[2]};
             }
-            if (!ahead) continue;  // shortcut: quads crossing the camera plane are skipped, clip them if it shows
-            for (auto [i0, i1, i2] : {std::array{0, 1, 2}, std::array{0, 2, 3}}) {
-                const Vec3 &a = p[i0], &b = p[i1], &c = p[i2];
+            // shortcut: skip triangles crossing the camera plane, add clipping if coverage suffers.
+            if (!ahead) continue;
+            {
+                const Vec3 &a = p[0], &b = p[1], &c = p[2];
                 const float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
                 if (area == 0) continue;
                 const int x0 = std::max(0, int(std::ceil(std::min({a[0], b[0], c[0]})))),

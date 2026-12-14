@@ -4,6 +4,7 @@ import std;
 import worldforge.observation;
 import worldforge.reconstruction;
 import worldforge.texture;
+import worldforge.collision;
 
 export namespace wf {
 
@@ -28,28 +29,25 @@ void write_obj(const std::filesystem::path& obj, const Mesh& m, const Texture& t
         for (const auto& c : q) std::println(out, "vt {} {}", c[0], c[1]);
     for (auto [kind, name] : kinds) {
         std::println(out, "g {}", name);
-        for (std::size_t i = 0; i < m.quads.size(); ++i) {
+        for (std::size_t i = 0; i < m.triangles.size(); ++i) {
             if (m.kind[i] != kind) continue;
-            const auto& q = m.quads[i];
-            const std::size_t vt = 4 * i + 1;
-            std::println(out, "f {}/{} {}/{} {}/{} {}/{}", q[0] + 1, vt, q[1] + 1, vt + 1, q[2] + 1, vt + 2, q[3] + 1,
-                         vt + 3);
+            const auto& q = m.triangles[i];
+            const std::size_t vt = 3 * i + 1;
+            std::println(out, "f {}/{} {}/{} {}/{}", q[0] + 1, vt, q[1] + 1, vt + 1, q[2] + 1, vt + 2);
         }
     }
 }
 
-void write_usd(const std::filesystem::path& usda, const Mesh& m, const Texture& t) {
+// Writes invisible static colliders in metres, z up. `ground` is [a, b, c, d] with c != 0 for
+// a*x + b*y + c*z + d = 0; its patch spans the collision mesh's XY bounds to cover unseen floor.
+void write_usd(const std::filesystem::path& usda, const Mesh& m, const Texture& t, const TriMesh& collision,
+               std::optional<std::array<float, 4>> ground) {
     auto png = usda;
     png.replace_filename(usda.stem().string() + "_albedo.png");
     write_image(png, t.atlas);
 
-    Vec3 lo{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
-    Vec3 hi{-lo[0], -lo[1], -lo[2]};
-    for (const auto& v : m.vertices)
-        for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v[k]), hi[k] = std::max(hi[k], v[k]);
-
     std::ofstream out(usda);
-    auto list = [&](std::size_t n, auto&& item) {  // one USDA array literal, items comma-separated
+    auto list = [&](std::size_t n, auto&& item) {
         out << '[';
         for (std::size_t i = 0; i < n; ++i) {
             if (i) out << ", ";
@@ -57,6 +55,52 @@ void write_usd(const std::filesystem::path& usda, const Mesh& m, const Texture& 
         }
         out << ']';
     };
+    auto bounds = [](const std::vector<Vec3>& points) {
+        Vec3 lo{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max()};
+        Vec3 hi{-lo[0], -lo[1], -lo[2]};
+        for (const auto& v : points)
+            for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v[k]), hi[k] = std::max(hi[k], v[k]);
+        return std::array{lo, hi};
+    };
+    auto geometry = [&](const auto& mesh, const auto& faces) {
+        const auto [lo, hi] = bounds(mesh.vertices);
+        std::print(out, "        float3[] extent = [({}, {}, {}), ({}, {}, {})]\n", lo[0], lo[1], lo[2], hi[0], hi[1],
+                   hi[2]);
+        const std::size_t n = faces.empty() ? 0 : faces[0].size();
+        out << "        int[] faceVertexCounts = ";
+        list(faces.size(), [&](std::size_t) { out << n; });
+        out << "\n        int[] faceVertexIndices = ";
+        list(faces.size() * n, [&](std::size_t i) { out << faces[i / n][i % n]; });
+        out << "\n        point3f[] points = ";
+        list(mesh.vertices.size(), [&](std::size_t i) {
+            std::print(out, "({}, {}, {})", mesh.vertices[i][0], mesh.vertices[i][1], mesh.vertices[i][2]);
+        });
+        out << '\n';
+    };
+    auto subsets = [&](const Mesh& mesh) {
+        out << "        uniform token subsetFamily:evidence:familyType = \"partition\"\n";
+        for (auto [kind, name] : kinds) {
+            std::vector<std::size_t> faces;
+            for (std::size_t i = 0; i < mesh.triangles.size(); ++i)
+                if (mesh.kind[i] == kind) faces.push_back(i);
+            if (faces.empty()) continue;
+            std::print(out, R"(
+        def GeomSubset "{}" (
+            doc = "{}"
+        )
+        {{
+            uniform token elementType = "face"
+            uniform token familyName = "evidence"
+            int[] indices = )",
+                       name,
+                       kind == FaceKind::observed ? "Faces against measured surface"
+                                                  : "Faces closing off space no sensor saw");
+            list(faces.size(), [&](std::size_t i) { out << faces[i]; });
+            out << "\n        }\n";
+        }
+    };
+
     std::print(out, R"(#usda 1.0
 (
     defaultPrim = "World"
@@ -74,41 +118,38 @@ def Xform "World"
         uniform token subdivisionScheme = "none"
         uniform token orientation = "rightHanded"
         uniform bool doubleSided = 0
-        float3[] extent = [({}, {}, {}), ({}, {}, {})]
         rel material:binding = </World/Looks/Albedo>
-        uniform token subsetFamily:evidence:familyType = "partition"
-)",
-               lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-    out << "        int[] faceVertexCounts = ";
-    list(m.quads.size(), [&](std::size_t) { out << '4'; });
-    out << "\n        int[] faceVertexIndices = ";
-    list(m.quads.size() * 4, [&](std::size_t i) { out << m.quads[i / 4][i % 4]; });
-    out << "\n        point3f[] points = ";
-    list(m.vertices.size(),
-         [&](std::size_t i) { std::print(out, "({}, {}, {})", m.vertices[i][0], m.vertices[i][1], m.vertices[i][2]); });
-    out << "\n        texCoord2f[] primvars:st = ";
-    list(t.uv.size() * 4,
-         [&](std::size_t i) { std::print(out, "({}, {})", t.uv[i / 4][i % 4][0], t.uv[i / 4][i % 4][1]); });
+)");
+    geometry(m, m.triangles);
+    out << "        texCoord2f[] primvars:st = ";
+    list(t.uv.size() * 3,
+         [&](std::size_t i) { std::print(out, "({}, {})", t.uv[i / 3][i % 3][0], t.uv[i / 3][i % 3][1]); });
     out << " (\n            interpolation = \"faceVarying\"\n        )\n";
-    for (auto [kind, name] : kinds) {
-        std::vector<std::size_t> faces;
-        for (std::size_t i = 0; i < m.quads.size(); ++i)
-            if (m.kind[i] == kind) faces.push_back(i);
-        if (faces.empty()) continue;
-        std::print(
-            out, R"(
-        def GeomSubset "{}" (
-            doc = "{}"
-        )
-        {{
-            uniform token elementType = "face"
-            uniform token familyName = "evidence"
-            int[] indices = )",
-            name,
-            kind == FaceKind::observed ? "Faces against measured surface" : "Faces closing off space no sensor saw");
-        list(faces.size(), [&](std::size_t i) { out << faces[i]; });
-        out << "\n        }\n";
+    subsets(m);
+    auto collider = [&](const char* name, const auto& mesh, const auto& faces) {
+        std::print(out, R"(    }}
+
+    def Mesh "{}" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+    )
+    {{
+        uniform token subdivisionScheme = "none"
+        uniform token orientation = "rightHanded"
+        token visibility = "invisible"
+        uniform token physics:approximation = "none"
+)",
+                   name);
+        geometry(mesh, faces);
+    };
+    collider("Collision", collision, collision.triangles);
+    if (ground && !collision.vertices.empty()) {
+        const auto [lo, hi] = bounds(collision.vertices);
+        const auto [a, b, c, d] = *ground;
+        auto at = [&](float x, float y) { return Vec3{x, y, -(a * x + b * y + d) / c}; };
+        const TriMesh plane{{at(lo[0], lo[1]), at(hi[0], lo[1]), at(hi[0], hi[1]), at(lo[0], hi[1])}, {}};
+        collider("Ground", plane, std::vector{std::array{0, 1, 2, 3}});
     }
+    // The atlas path is layer-relative without "./": Isaac Sim 5.1 renders "./name" untextured.
     std::print(out, R"(    }}
 
     def Scope "Looks"
@@ -127,7 +168,7 @@ def Xform "World"
             def Shader "Texture"
             {{
                 uniform token info:id = "UsdUVTexture"
-                asset inputs:file = @./{}@
+                asset inputs:file = @{}@
                 float2 inputs:st.connect = </World/Looks/Albedo/St.outputs:result>
                 token inputs:sourceColorSpace = "sRGB"
                 token inputs:wrapS = "clamp"

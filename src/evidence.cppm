@@ -10,7 +10,7 @@ export namespace wf {
 
 using Voxel = std::array<std::int32_t, 3>;
 
-// Voxel <-> 64-bit key, 21 bits per axis: ±1M voxels (±26 km at 2.5 cm).
+// Keys use 21 bits per axis; coordinates must be in [-2^20, 2^20).
 inline std::uint64_t voxel_key(const Voxel& v) {
     constexpr std::int64_t B = 1 << 20;
     return std::uint64_t(v[0] + B) << 42 | std::uint64_t(v[1] + B) << 21 | std::uint64_t(v[2] + B);
@@ -23,20 +23,19 @@ inline Voxel voxel_unkey(std::uint64_t k) {
 
 enum class Occupancy { unknown, free, occupied };
 
-// Everything else follows from these two: the resolution asked for and the sensor's noise.
 struct EvidenceParams {
     float voxel_size = 0.05f;  // metres
-    // 1/m: depth std-dev is depth_noise * z^2, as triangulation gives (disparity noise / focal length /
-    // baseline). A property of the sensor: the default is Kinect-class (Nguyen et al. 2012: 0.0019).
+    // 1/m: depth standard deviation is depth_noise * z^2; default approximates Kinect noise
+    // (Nguyen et al. 2012: 0.0019).
     float depth_noise = 0.002f;
 };
 
-// What the views say about a voxel's centre, each view counted by its reading's weight.
+// Each view contributes at most one probability-weighted vote per voxel centre.
 struct Evidence {
     float front = 0;       // views that saw the centre in front of their surface
     float behind = 0;      // views that saw it at or behind their surface, within the band
     float sdf = 0;         // m: mean distance to the surface over the views that had it within the band
-    float sdf_weight = 0;  // 0: no surface within the band
+    float sdf_weight = 0;  // sum of the readings' inverse variances, 1/z^4 up to the noise constant; 0: none
 };
 
 class EvidenceField {
@@ -45,11 +44,9 @@ class EvidenceField {
 
     const EvidenceParams& params() const { return p_; }
 
-    // TSDF band half-width (m): the voxel diagonal, the least that holds the voxel centres on both
-    // sides of a surface whatever the ray direction.
+    // TSDF band half-width (m): a voxel diagonal covers centres on both sides of any surface orientation.
     float truncation() const { return std::numbers::sqrt3_v<float> * p_.voxel_size; }
-    // Depth (m) at which the noise outgrows the band: readings beyond cannot place a surface, and
-    // only clear space up to here. Infinite for a noiseless sensor.
+    // Depth limit (m): farther readings only clear space up to this range; infinite for a noiseless sensor.
     float max_range() const { return std::sqrt(truncation() / p_.depth_noise); }
     // Weight of a reading at depth z: the probability that its error stays within a voxel.
     float weight(float z) const {
@@ -64,23 +61,23 @@ class EvidenceField {
         for (int y = 0; y < v.depth.height; ++y)
             for (int x = 0; x < v.depth.width; ++x) {
                 const float z = v.depth.at(x, y);
-                if (z <= 0) continue;  // no reading says nothing, not even "empty"
-                // Two rays per voxel at the reading's depth sample the field fully; a view measures
-                // a voxel once, so denser rays add nothing.
+                if (z <= 0) continue;  // Missing depth is not evidence of free space.
+                // Sample two rays per voxel at the measured depth; denser rays cannot add votes within a view.
                 if (const int stride = int(nyquist / z); stride > 1 && (x % stride || y % stride)) continue;
                 const bool surface = z <= far;
-                const float zc = surface ? z : far, w = weight(zc);
+                // Inverse-variance distance weights scale as 1/z^4; the sensor noise constant cancels.
+                const float zc = surface ? z : far, w = weight(zc), iv = 1 / (zc * zc * zc * zc);
                 const Vec3 e = v.world_from_camera * Vec3{(x - k.cx) * zc / k.fx, (y - k.cy) * zc / k.fy, zc};
                 Vec3 dir{e[0] - o[0], e[1] - o[1], e[2] - o[2]};
                 const float len = std::hypot(dir[0], dir[1], dir[2]);
                 for (auto& d : dir) d /= len;
-                // Before the band the surface is at least tau away; past it the ray says nothing.
+                // A ray provides no evidence beyond the surface's truncation band.
                 const float reach = surface ? len + tau : len;
                 walk(o, Vec3{o[0] + dir[0] * reach, o[1] + dir[1] * reach, o[2] + dir[2] * reach}, [&](const Voxel& c) {
                     const Vec3 m = center(c), d{m[0] - o[0], m[1] - o[1], m[2] - o[2]};
                     const float along = d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2];
                     const float off = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - along * along;
-                    sample(cell(c), surface ? std::clamp(len - along, -tau, tau) : tau, w, off);
+                    sample(cell(c), surface ? std::clamp(len - along, -tau, tau) : tau, w, iv, off);
                 });
             }
         ++view_;
@@ -98,20 +95,25 @@ class EvidenceField {
         auto it = blocks_.find(voxel_key(block_of(v)));
         return it == blocks_.end() ? Evidence{} : read((*it->second)[local(v)]);
     }
-    // Observed once a correct reading is more likely than not (weights are probabilities); then the
-    // side most views saw the centre on: the sign of the median distance, which stray readings that
-    // overshoot (reflections) cannot drag the way they drag a mean.
+    // Require at least 0.5 total vote weight, then use the weighted median sign to resist reflections.
     Occupancy state(const Evidence& e) const {
         if (e.front + e.behind < .5f) return Occupancy::unknown;
         return e.front > e.behind ? Occupancy::free : Occupancy::occupied;
     }
     Occupancy state(const Voxel& v) const { return state(evidence(v)); }
+    // Signed distance (m): band mean, +truncation() for carved free space, or nullopt without either.
+    std::optional<float> distance(const Evidence& e) const {
+        if (e.sdf_weight > 0) return e.sdf;
+        if (state(e) == Occupancy::free) return truncation();
+        return std::nullopt;
+    }
+    std::optional<float> distance(const Voxel& v) const { return distance(evidence(v)); }
 
     std::size_t observed() const { return observed_; }  // voxels with any measurement, however weak
     std::size_t blocks() const { return blocks_.size(); }
     int views() const { return view_; }
 
-    // Every observed voxel with its evidence.
+    // Lazy range over measured voxels, including those below the state() threshold; borrows this field.
     auto cells() const {
         return blocks_ | std::views::transform([](const auto& kv) {
                    const auto& [key, block] = kv;
@@ -129,8 +131,9 @@ class EvidenceField {
 
    private:
     struct Cell {
-        Evidence e;                    // sdf holds the weighted sum until read
-        float off = 0, sd = 0, w = 0;  // the latest view's sample: squared ray-to-centre distance, value, weight
+        Evidence e;  // sdf holds the weighted sum until read
+        // The latest view's sample: squared ray-to-centre distance, value, vote weight, inverse variance.
+        float off = 0, sd = 0, w = 0, iv = 0;
         std::int32_t view = -1;
     };
     static Evidence read(const Cell& c) {
@@ -144,7 +147,7 @@ class EvidenceField {
     static Voxel block_of(const Voxel& v) { return {v[0] >> 3, v[1] >> 3, v[2] >> 3}; }
     static int local(const Voxel& v) { return (v[0] & 7) << 6 | (v[1] & 7) << 3 | (v[2] & 7); }
 
-    // Rays are coherent: most lookups hit the block of the previous one.
+    // Coherent rays usually reuse the previous block.
     Cell& cell(const Voxel& v) {
         const auto k = voxel_key(block_of(v));
         if (k != last_key_) {
@@ -155,25 +158,24 @@ class EvidenceField {
         return (*last_)[local(v)];
     }
 
-    // A view measures a voxel once, by the ray passing nearest its centre: one that only clips a
-    // corner says little about the centre.
-    void sample(Cell& c, float sd, float w, float off) {
+    // Keep one ray per view per voxel; the nearest to its centre best represents the voxel.
+    void sample(Cell& c, float sd, float w, float iv, float off) {
         const float tau = truncation();
-        auto add = [&](float sd, float w) {
+        auto add = [&](float sd, float w, float iv) {
             (sd > 0 ? c.e.front : c.e.behind) += w;
-            if (sd < tau) c.e.sdf += w * sd, c.e.sdf_weight += w;
+            if (sd < tau) c.e.sdf += iv * sd, c.e.sdf_weight += iv;
         };
         if (c.view == view_) {
             if (off >= c.off) return;
-            add(c.sd, -c.w);
+            add(c.sd, -c.w, -c.iv);
         } else if (c.e.front + c.e.behind == 0) {
             ++observed_;
         }
-        c.view = view_, c.off = off, c.sd = sd, c.w = w;
-        add(sd, w);
+        c.view = view_, c.off = off, c.sd = sd, c.w = w, c.iv = iv;
+        add(sd, w, iv);
     }
 
-    // Amanatides–Woo traversal: f(voxel) for every voxel the segment a-b crosses, a's to b's.
+    // Amanatides–Woo traversal, including both endpoint voxels in a-to-b order.
     void walk(const Vec3& a, const Vec3& b, auto&& f) const {
         Voxel v = voxel_of(a);
         const Voxel end = voxel_of(b);

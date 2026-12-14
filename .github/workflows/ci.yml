@@ -63,8 +63,9 @@ jobs:
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$IMAGE" .
           docker push "$IMAGE"
 
-  # Formatting, unit tests, CLI checks, then the release artifacts: every push proves that a
-  # release can be cut, and a tag publishes exactly the files that were tested.
+  # Formatting, unit tests, CLI checks, USD validation, then the release artifacts: every push proves
+  # that a release can be cut, and a tag publishes exactly the files that were tested. WF_STRICT: a
+  # check whose tool is missing fails here rather than passing as skipped.
   build:
     needs: [environment, image]
     strategy:
@@ -94,8 +95,14 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/third_party"  # the image's copy is the one its dependencies were built from
           cp -a "$GITHUB_WORKSPACE/." /opt/wf/
           cd /opt/wf
-          tools/check.sh
+          WF_STRICT=1 WF_TEST_REPORT="$GITHUB_WORKSPACE/test-results.ndjson" tools/check.sh
           tools/package.sh "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results-${{ matrix.arch }}
+          path: test-results.ndjson
+          if-no-files-found: warn  # formatting fails before the tests run
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch }}
