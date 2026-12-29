@@ -7,12 +7,12 @@ namespace {
 constexpr float surface = .04f;
 const std::array<wf::Vec3, 1> cam{{{.05f, .05f, 1.05f}}};
 
-wf::EvidenceField scene() {
+wf::EvidenceField scene(int repeats = 1) {
     auto v = camera(cam[0], down, 1.01f);
     for (int y = 4; y < 12; ++y)
         for (int x = 4; x < 12; ++x) v.depth.pixels[y * 40 + x] = .5f;
     wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
-    f.integrate(v);
+    for (int i = 0; i < repeats; ++i) f.integrate(v);
     return f;
 }
 
@@ -57,8 +57,19 @@ void small_pieces_dropped() {
     check(floor_triangles(r.mesh).first == floor_triangles(all).first, "the floor is kept");
     check(r.mesh.triangles.size() + r.dropped == all.triangles.size(), "dropped pieces are removed whole");
 }
+
+void measured_small_piece() {
+    const auto f = scene(3);
+    const auto all = wf::collision(f, cam, {.min_component = 0}).mesh;
+    const auto r = wf::collision(f, cam);
+    check(above_floor(r.mesh) > 0, "a small repeatedly measured object is kept");
+    check(r.mesh.triangles.size() == all.triangles.size(), "repeated measurements retain the small component");
+}
 }
 
 int main(int argc, char** argv) {
-    return run({{"surface_placement", surface_placement}, {"small_pieces_dropped", small_pieces_dropped}}, argc, argv);
+    return run({{"surface_placement", surface_placement},
+                {"small_pieces_dropped", small_pieces_dropped},
+                {"measured_small_piece", measured_small_piece}},
+               argc, argv);
 }

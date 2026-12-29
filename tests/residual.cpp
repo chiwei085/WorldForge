@@ -29,9 +29,23 @@ void short_reading() {
     const auto r = measure(.72f);
     check(near(r.median, .3f, .02f), std::format("a reading 0.3 m short has the mesh behind it ({} m)", r.median));
     check(r.within_voxel < .1f, "and is not within a voxel");
+    check(r.behind > .9f && r.in_front < .1f, "the separate residual signs report the lost surface");
+}
+
+void valid_measurements() {
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0, .max_depth = 1});
+    auto v = camera({0, 0, 0}, forward, 2, 4, 4);
+    auto views = [&]() -> std::generator<wf::View> { co_yield v; };
+    const auto invalid = wf::residual({}, f, views());
+    check(invalid.readings == 0, "out-of-range readings never enter residuals");
+    v.max_depth = 3;
+    check(wf::residual({}, f, views()).readings == 16, "camera-specific range overrides the shared default");
 }
 }
 
 int main(int argc, char** argv) {
-    return run({{"wall_where_seen", wall_where_seen}, {"short_reading", short_reading}}, argc, argv);
+    return run({{"wall_where_seen", wall_where_seen},
+                {"short_reading", short_reading},
+                {"valid_measurements", valid_measurements}},
+               argc, argv);
 }

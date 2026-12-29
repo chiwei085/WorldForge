@@ -65,6 +65,16 @@ void tiles_show_the_view() {
     check(right_colour > painted / 2, std::format("tiles show what the camera saw ({} of {})", right_colour, painted));
 }
 
+void invalid_depth_cannot_paint() {
+    const Scene s(red_blue);
+    auto v = s.view;
+    v.max_depth = 1.01f;
+    std::ranges::fill(v.depth.pixels, 1.02f);
+    const auto t = s.paint({v});
+    check(std::ranges::all_of(t.source, [](int source) { return source < 0; }),
+          "a depth reading beyond the camera's range cannot support texture");
+}
+
 // Each texel inside a triangle shows the image where its point of the triangle projects. Blue and green
 // rise one level per pixel along x and y: 2 mm pixels on the wall against texels 1/8 of a 0.1 m edge,
 // so a texel one step off, or with the b and c axes swapped, is 6 levels out.
@@ -151,6 +161,7 @@ void exposure_correction() {
 
 int main(int argc, char** argv) {
     return run({{"tiles_show_the_view", tiles_show_the_view},
+                {"invalid_depth_cannot_paint", invalid_depth_cannot_paint},
                 {"uv_mapping", uv_mapping},
                 {"equal_views_blend", equal_views_blend},
                 {"exposure_correction", exposure_correction}},

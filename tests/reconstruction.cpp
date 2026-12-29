@@ -113,6 +113,25 @@ void surface_at_distance_zero() {
           std::format("wall vertices at the distance's zero (mean z {}, {} of {} within 2 cm)", mean, within, n));
 }
 
+// Ripples of a tenth of a voxel on a closed box must fade while the box keeps its size.
+void smoothing() {
+    auto m = dense_wall();
+    const float volume = std::abs(signed_volume(m));
+    for (std::size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i][2] += i % 2 ? .01f : -.01f;
+    auto roughness = [](const wf::Mesh& mesh) {
+        double sum = 0;
+        int n = 0;
+        for (auto i : wall_centre(mesh))
+            for (int j : mesh.triangles[i]) sum += std::abs(mesh.vertices[j][2] - 1.53f), ++n;
+        return sum / n;
+    };
+    const double before = roughness(m);
+    wf::smooth(m);
+    check(roughness(m) < before / 2, std::format("ripples fade ({} -> {})", before, roughness(m)));
+    check(std::abs(std::abs(signed_volume(m)) / volume - 1) < .03f, "the volume stays");
+    check(closed_oriented(m.triangles), "the mesh stays closed");
+}
+
 void observed_faces() {
     const auto m = dense_wall();
     const auto observed = std::ranges::count(m.kind, wf::FaceKind::observed);
@@ -231,6 +250,7 @@ int main(int argc, char** argv) {
                 {"closed_mesh", closed_mesh},
                 {"faces_toward_free_side", faces_toward_free_side},
                 {"surface_at_distance_zero", surface_at_distance_zero},
+                {"smoothing", smoothing},
                 {"observed_faces", observed_faces},
                 {"shiny_floor", shiny_floor},
                 {"floor_histogram", floor_histogram},

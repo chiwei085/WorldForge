@@ -26,8 +26,9 @@ def check(args, code, *, stdout=(), stderr=()):
 check(["--help"], 0, stdout=("ingest", "evidence", "reconstruct", "residual"))
 check(["-h"], 0, stdout=("WorldForge",))
 for command in ("ingest", "evidence", "reconstruct", "residual"):
-    check([command, "--help"], 0, stdout=("database",))
-check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m", "--voxel", "--depth-noise"))
+    check([command, "--help"], 0, stdout=("database", "--add", "--depth-scale", "--max-depth", "--aligned", "--source-config"))
+check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m", "--ceiling", "--voxel", "--depth-noise", "--smooth"))
+check(["residual", "--help"], 0, stdout=("--ceiling", "--smooth", "--every"))
 
 with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
     database = str(Path(directory) / "missing map.db")
@@ -45,8 +46,11 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         check(args, 2)
     for value in ("bad", "3junk", "1e1000", "nan", "inf", "-inf"):
         check(["reconstruct", database, output, value], 2)
-    for option in (["--voxel", "0"], ["--voxel", "-1"], ["--depth-noise", "-1"], ["--depth-noise", "bad"]):
+    for option in (["--voxel", "0"], ["--voxel", "-1"], ["--depth-noise", "-1"], ["--depth-noise", "bad"],
+                   ["--max-depth", "0"]):
         check(["evidence", database, *option], 2)
+    for option in (["--depth-scale", "0"], ["--depth-scale", "1,bad"], ["--add"]):
+        check(["residual", database, *option], 2)
     for args in (
         ["ingest", database],
         ["evidence", database],
@@ -57,6 +61,10 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         ["reconstruct", database, output, "--voxel", "0.1", "--depth-noise", "0"],
         ["residual", database],
         ["residual", database, "--every", "5"],
+        ["residual", database, "--ceiling", "3.25"],
+        ["evidence", database, output, "--add", database, "--depth-scale", "1,0.94"],
+        ["ingest", database, "--add", database, "--aligned"],
+        ["residual", database, "--add", database, "--depth-scale", "1,0.94", "--max-depth", "10", "--aligned"],
         ["ingest", "--", database],
     ):
         check(args, 1, stderr=("wf:",))

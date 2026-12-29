@@ -40,6 +40,19 @@ void range_limit() {
           "untrusted readings place no surface");
 }
 
+// Phantom readings past the sensor's range must not clear what lies on the way.
+void depth_limit() {
+    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0, .max_depth = 5});
+    f.integrate(wall(6));
+    check(f.observed() == 0, "a reading beyond max_depth is no evidence at all");
+    f.integrate(wall(2));
+    check(f.state(wf::Voxel{0, 0, 20}) == occupied, "nearer readings count as before");
+    auto v = wall(6);
+    v.max_depth = 7;
+    f.integrate(v);
+    check(f.state(wf::Voxel{0, 0, 60}) == occupied, "a camera can have a different valid range");
+}
+
 void storage_growth() {
     auto f = noiseless();
     f.integrate(wall(2)), f.integrate(wall(2));
@@ -127,18 +140,32 @@ void inverse_variance_distance() {
     check(f.distance(wf::Voxel{0, 0, 5}) == f.truncation(), "space seen free beyond the band is +truncation");
     check(!f.distance(wf::Voxel{0, 0, 40}), "space no ray reached has no distance");
 }
+
+void mixed_sensor_uncertainty() {
+    auto f = noiseless();
+    auto a = wall(1.03f), b = wall(.98f);
+    a.depth_noise = .001f;
+    b.depth_noise = .004f;
+    f.integrate(a);
+    f.integrate(b);
+    const float wa = 1 / std::pow(.001f * 1.03f * 1.03f, 2), wb = 1 / std::pow(.004f * .98f * .98f, 2);
+    const float want = (.03f * wa - .02f * wb) / (wa + wb);
+    check(near(f.evidence({0, 0, 10}).sdf, want, 1e-5f), "each camera contributes its own inverse variance");
+}
 }
 
 int main(int argc, char** argv) {
     return run({{"classify", classify},
                 {"views_not_rays", views_not_rays},
                 {"range_limit", range_limit},
+                {"depth_limit", depth_limit},
                 {"storage_growth", storage_growth},
                 {"negative_coordinates", negative_coordinates},
                 {"tsdf", tsdf},
                 {"noise_weight", noise_weight},
                 {"vanished_obstacle", vanished_obstacle},
                 {"nearest_ray", nearest_ray},
-                {"inverse_variance_distance", inverse_variance_distance}},
+                {"inverse_variance_distance", inverse_variance_distance},
+                {"mixed_sensor_uncertainty", mixed_sensor_uncertainty}},
                argc, argv);
 }

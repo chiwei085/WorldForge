@@ -18,13 +18,13 @@ struct TriMesh {
 };
 
 struct CollisionParams {
-    // Minimum triangles per component; 50 follows Wanderland (Liu et al. 2025, App. C) on a finer grid.
+    // Minimum triangles for pieces without repeated surface evidence.
     std::size_t min_component = 50;
 };
 
 struct Collision {
     TriMesh mesh;
-    std::size_t dropped = 0;  // triangles in pieces below min_component
+    std::size_t dropped = 0;  // triangles in unsupported pieces below min_component
     // Floor plane [a, b, c, d]: a*x + b*y + c*z + d = 0, c > 0, every camera above it.
     std::optional<std::array<float, 4>> ground;
 };
@@ -33,14 +33,6 @@ struct Collision {
 // the result may be open, which static triangle-mesh colliders allow.
 // shortcut: no height crop, add one if geometry below the floor or above the robot interferes.
 Collision collision(const EvidenceField& f, std::span<const Vec3> cameras, const CollisionParams& p = {}) {
-    boost::unordered_flat_map<std::uint64_t, float> sdf;
-    for (auto [v, e] : f.cells())
-        if (const auto d = f.distance(e)) sdf.emplace(voxel_key(v), *d);
-    auto distance = [&](const Voxel& v) -> std::optional<float> {
-        const auto it = sdf.find(voxel_key(v));
-        return it == sdf.end() ? std::nullopt : std::optional{it->second};
-    };
-
     // Corner order must match pcl::MarchingCubes tables; cubes span voxel centres.
     auto corner = [](const Voxel& c, int i) {
         return Voxel{c[0] + ((i & 1) ^ (i >> 1 & 1)), c[1] + (i >> 2 & 1), c[2] + (i >> 1 & 1)};
@@ -48,20 +40,21 @@ Collision collision(const EvidenceField& f, std::span<const Vec3> cameras, const
     constexpr int edge[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
                                  {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
     std::unordered_set<std::uint64_t> cubes;  // Surface cubes must have an inside corner.
-    for (auto [k, d] : sdf) {
-        if (d >= 0) continue;
-        const Voxel v = voxel_unkey(k);
+    for (auto [v, e] : f.samples(true)) {
+        const auto d = f.distance(e);
+        if (!d || *d >= 0) continue;
         for (int i = 0; i < 8; ++i) cubes.insert(voxel_key({v[0] - (i & 1), v[1] - (i >> 1 & 1), v[2] - (i >> 2 & 1)}));
     }
 
     TriMesh m;
+    std::vector<bool> measured;
     boost::unordered_flat_map<std::uint64_t, int> at;  // edge, by its midpoint in half voxels -> vertex
     for (auto k : cubes) {
         const Voxel c = voxel_unkey(k);
         std::array<float, 8> d;
         bool known = true;
         for (int i = 0; i < 8 && known; ++i)
-            if (const auto x = distance(corner(c, i)))
+            if (const auto x = f.distance(corner(c, i)))
                 d[i] = *x;
             else
                 known = false;
@@ -78,6 +71,8 @@ Collision collision(const EvidenceField& f, std::span<const Vec3> cameras, const
                 const Vec3 pa = f.center(a), pb = f.center(b);
                 m.vertices.push_back(
                     {pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1]), pa[2] + t * (pb[2] - pa[2])});
+                const auto e = f.evidence(d[i] < 0 ? a : b);
+                measured.push_back(f.surface_supported(e) || (e.behind >= 2 && e.behind >= e.front));
             }
             return it->second;
         };
@@ -101,11 +96,15 @@ Collision collision(const EvidenceField& f, std::span<const Vec3> cameras, const
     for (const auto& t : m.triangles) root[find(t[1])] = find(t[0]), root[find(t[2])] = find(t[0]);
     std::vector<std::size_t> size(m.vertices.size());
     for (const auto& t : m.triangles) ++size[find(t[0])];
+    std::vector<bool> confirmed(m.vertices.size());
+    for (std::size_t i = 0; i < measured.size(); ++i)
+        if (measured[i]) confirmed[find(int(i))] = true;
 
     Collision r;
     std::vector<int> remap(m.vertices.size(), -1);
     for (const auto& t : m.triangles) {
-        if (size[find(t[0])] < p.min_component) {
+        const int component = find(t[0]);
+        if (size[component] < p.min_component && !confirmed[component]) {
             ++r.dropped;
             continue;
         }
@@ -135,6 +134,7 @@ Collision collision(const EvidenceField& f, std::span<const Vec3> cameras, const
                 r.ground = g;
         }
     }
+    coarsen(r.mesh.vertices, r.mesh.triangles, f);
     return r;
 }
 
