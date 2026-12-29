@@ -105,5 +105,18 @@ inconsistent camera poses or a biased depth model can still produce incorrect su
 The initial contour and floor/ceiling topology still sample the finest lattice. Free-space masks use
 one bit per finest cell and mesh extraction visits boundary cubes, but work can still grow with the
 requested finest resolution. A fully hierarchical contour and topology implementation would remove
-this remaining cost. `evidence` reports observed cells, equivalent finest cells and node/evidence
-storage, and exports the occupied leaf centers with a `cell_size` property in metres.
+this remaining cost. Reconstruction records observed cells, equivalent finest cells, occupied/free volume
+and the resolution histogram in USD provenance, available through `wf inspect scene.usda`.
+
+## Inspecting a reconstruction
+
+A USD carries the resolved source calibration, source-to-world poses, input fingerprints, reconstruction settings,
+representative camera poses and a uniform visual-face precision primvar. `inspect`, `preview`, `residual` and
+`compare` share an OpenUSD-backed scene reader. The CPU rasterizer clips triangles at the near plane and uses
+perspective-correct interpolation, so saved-scene residuals and preview depth use the same projection convention.
+Residual compares actual exported geometry against calibrated observations, using the face precision as the local
+resolution estimate. Comparisons sample common camera rays and report coverage and depth differences.
+
+The fusion cache retains measured leaf evidence and resolved observation placement. It is keyed by the engine,
+ordered source fingerprints and fusion settings; ceiling or smoothing changes can reuse it. Stable spatial leaf
+iteration keeps later meshing independent of cache restoration order.

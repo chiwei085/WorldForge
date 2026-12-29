@@ -173,6 +173,12 @@ class EvidenceField {
 
     const EvidenceParams& params() const { return p_; }
 
+    static EvidenceField measurement_model(EvidenceParams p) {
+        EvidenceField field(p);
+        field.adaptive_ = true;
+        return field;
+    }
+
     static constexpr int max_level = 5;          // free-space octants up to 32 finest cells across
     static constexpr int max_surface_level = 3;  // surface scales within each spatial hierarchy
 
@@ -493,6 +499,67 @@ class EvidenceField {
     int views() const { return view_; }
     bool adaptive() const { return adaptive_; }
 
+    // Cache only finished evidence, in a checked leaf representation independent of node layout.
+    void save(std::ostream& out) const {
+        auto write = [&](const auto& value) { out.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
+        write(view_);
+        write(std::uint64_t(observed_));
+        for (const auto& [v, e] : cells()) {
+            const auto loc = locate(v);
+            const auto& raw = read_data(loc.index).e;
+            write(v);
+            write(std::int32_t(e.level));
+            write(std::array<float, 10>{raw.front, raw.behind, raw.sdf, raw.sdf_weight, raw.surface, raw.clear,
+                                        raw.span, raw.gradient[0], raw.gradient[1], raw.gradient[2]});
+            write(std::uint8_t(raw.interpolated));
+        }
+        if (!out) throw std::runtime_error("cannot write fusion cache");
+    }
+
+    static EvidenceField restore(EvidenceParams p, std::istream& in, std::uint64_t bytes) {
+        EvidenceField f(p);
+        f.adaptive_ = true;
+        auto read = [&](auto& value) {
+            if (!in.read(reinterpret_cast<char*>(&value), sizeof(value)))
+                throw std::runtime_error("truncated fusion cache");
+        };
+        std::uint64_t count;
+        read(f.view_);
+        read(count);
+        constexpr auto record_size = sizeof(Voxel) + sizeof(std::int32_t) + sizeof(std::array<float, 10>) + 1;
+        if (f.view_ < 0 || count > bytes / record_size) throw std::runtime_error("invalid fusion cache size");
+        for (std::uint64_t i = 0; i < count; ++i) {
+            Voxel v;
+            std::int32_t level;
+            std::array<float, 10> raw;
+            std::uint8_t interpolated;
+            read(v);
+            read(level);
+            read(raw);
+            read(interpolated);
+            if (level < 0 || level > max_level || interpolated > 1 ||
+                !std::ranges::all_of(raw, [](float x) { return std::isfinite(x); }))
+                throw std::runtime_error("invalid fusion cache cell");
+            for (int x : v)
+                if (x < -(1 << 25) || x >= (1 << 25) || x % (1 << level))
+                    throw std::runtime_error("invalid fusion cache coordinate");
+            const auto old = f.locate(v);
+            if (old.index != invalid && (old.level < level || measured(f.read_data(old.index).e)))
+                throw std::runtime_error("overlapping fusion cache cells");
+            const auto index = f.ensure(v, level);
+            auto& e = f.write_data(index).e;
+            e = {raw[0], raw[1],
+                 raw[2], raw[3],
+                 raw[4], raw[5],
+                 raw[6], {raw[7], raw[8], raw[9]},
+                 level,  bool(interpolated)};
+            if (!measured(e)) throw std::runtime_error("unmeasured fusion cache cell");
+            if (e.surface > 0) f.refined_.push_back(index);
+            ++f.observed_;
+        }
+        return f;
+    }
+
     // Coarsen only where the complete finest-grid classification and signed distances remain valid.
     void compact_evidence() {
         if (!adaptive_) return;
@@ -506,8 +573,13 @@ class EvidenceField {
 
     // Actual observed leaves, identified by their finest-grid origin and evidence level.
     std::generator<std::tuple<Voxel, Evidence>> cells() const {
-        for (const auto& [key, index] : roots_)
-            for (const auto& e : leaves(index, scaled(voxel_unkey(key), max_level), max_level)) co_yield e;
+        // Stable spatial order keeps downstream meshing independent of cache insertion order.
+        std::vector<std::uint64_t> keys;
+        keys.reserve(roots_.size());
+        for (const auto& [key, index] : roots_) keys.push_back(key);
+        std::ranges::sort(keys);
+        for (auto key : keys)
+            for (const auto& e : leaves(roots_.at(key), scaled(voxel_unkey(key), max_level), max_level)) co_yield e;
     }
     // shortcut: sample the hierarchy on the finest lattice for the existing watertight topology and
     // Marching Cubes algorithms; replace with hierarchical topology/contouring for large fine-grid scenes.

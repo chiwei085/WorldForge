@@ -13,6 +13,7 @@ constexpr std::tuple<FaceKind, const char*> kinds[] = {{FaceKind::observed, "obs
 
 // Format follows the extension; pixels are BGR or gray.
 void write_image(const std::filesystem::path& path, const Image<std::uint8_t>& img);
+Image<std::uint8_t> read_image(const std::filesystem::path& path);
 
 // Coordinates as in the map: metres, z up.
 void write_obj(const std::filesystem::path& obj, const Mesh& m, const Texture& t) {
@@ -41,7 +42,8 @@ void write_obj(const std::filesystem::path& obj, const Mesh& m, const Texture& t
 // Writes invisible static colliders in metres, z up. `ground` is [a, b, c, d] with c != 0 for
 // a*x + b*y + c*z + d = 0; its patch spans the collision mesh's XY bounds to cover unseen floor.
 void write_usd(const std::filesystem::path& usda, const Mesh& m, const Texture& t, const TriMesh& collision,
-               std::optional<std::array<float, 4>> ground) {
+               std::optional<std::array<float, 4>> ground, std::string_view provenance = {},
+               std::span<const float> precision = {}) {
     auto png = usda;
     png.replace_filename(usda.stem().string() + "_albedo.png");
     write_image(png, t.atlas);
@@ -101,12 +103,16 @@ void write_usd(const std::filesystem::path& usda, const Mesh& m, const Texture& 
         }
     };
 
+    std::ostringstream metadata;
+    if (!provenance.empty())
+        metadata << "    customLayerData = { string worldforge = " << std::quoted(std::string(provenance)) << " }";
     std::print(out, R"(#usda 1.0
 (
     defaultPrim = "World"
     metersPerUnit = 1
     upAxis = "Z"
     doc = "WorldForge observation-aware reconstruction"
+{}
 )
 
 def Xform "World"
@@ -119,12 +125,19 @@ def Xform "World"
         uniform token orientation = "rightHanded"
         uniform bool doubleSided = 0
         rel material:binding = </World/Looks/Albedo>
-)");
+)",
+               metadata.str());
     geometry(m, m.triangles);
     out << "        texCoord2f[] primvars:st = ";
     list(t.uv.size() * 3,
          [&](std::size_t i) { std::print(out, "({}, {})", t.uv[i / 3][i % 3][0], t.uv[i / 3][i % 3][1]); });
     out << " (\n            interpolation = \"faceVarying\"\n        )\n";
+    if (!precision.empty()) {
+        if (precision.size() != m.triangles.size()) throw std::invalid_argument("invalid face precision count");
+        out << "        float[] primvars:wfPrecision = ";
+        list(precision.size(), [&](std::size_t i) { out << precision[i]; });
+        out << " (interpolation = \"uniform\")\n";
+    }
     subsets(m);
     auto collider = [&](const char* name, const auto& mesh, const auto& faces) {
         std::print(out, R"(    }}

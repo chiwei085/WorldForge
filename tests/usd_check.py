@@ -1,4 +1,4 @@
-"""Validate a WorldForge USD scene with OpenUSD: python3 tools/usd_check.py scene.usda
+"""Validate a WorldForge USD scene with OpenUSD: python3 tests/usd_check.py scene.usda
 
 Needs the pxr module (pip install usd-core); WorldForge itself does not.
 """

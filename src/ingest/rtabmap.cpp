@@ -95,6 +95,26 @@ RtabmapDb::~RtabmapDb() = default;
 
 const RtabmapStats& RtabmapDb::stats() const { return impl_->stats; }
 
+std::generator<View> RtabmapDb::camera_views() const {
+    for (const auto& [id, node_pose] : impl_->poses) {
+        std::vector<rtabmap::CameraModel> models;
+        std::vector<rtabmap::StereoCameraModel> stereo;
+        if (!impl_->db->getCalibration(id, models, stereo)) continue;
+        if (!stereo.empty()) throw std::runtime_error(std::format("node {}: stereo rigs are not supported yet", id));
+        for (int i = 0; i < int(models.size()); ++i) {
+            const auto& cam = models[i];
+            View v;
+            v.node_id = id;
+            v.camera = i;
+            v.world_from_body = to_pose(node_pose);
+            v.world_from_camera = to_pose(node_pose * cam.localTransform());
+            v.intrinsics = {float(cam.fx()), float(cam.fy()),  float(cam.cx()),
+                            float(cam.cy()), cam.imageWidth(), cam.imageHeight()};
+            co_yield v;
+        }
+    }
+}
+
 std::generator<View> RtabmapDb::views() const {
     for (const auto& [id, node_pose] : impl_->poses) {
         rtabmap::SensorData data;

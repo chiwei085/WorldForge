@@ -16,7 +16,7 @@ mcpp run --release wf -- --help
 | Command | When | What it runs |
 |---|---|---|
 | `tools/check.sh` | Before every commit | Formatting, unit tests, CLI checks, and OpenUSD validation of the writers' output on hand-built scenes when the `pxr` module is installed (`pip install usd-core`). |
-| `WF_TEST_DB=/path/to/rtabmap.db tools/check.sh` | After changing the pipeline, to run it on a real map | All of the above, then a reconstruction to USD, its residual, and OpenUSD validation of that scene. |
+| `WF_TEST_DB=/path/to/rtabmap.db tools/check.sh` | After changing the pipeline, to run it on a real map | All of the above, then DB inspection, reconstruction, USD inspection, preview, residual, comparison and OpenUSD validation. |
 | `OMNI_KIT_ACCEPT_EULA=YES <isaac-sim python> tools/isaac_check.py scene.usda` | After changing the colliders or the USD physics; needs Isaac Sim | Boxes dropped on the floor must rest on it. |
 | `tools/package.sh && tools/smoke.sh` | After changing packaging or the dependencies; needs docker | Builds the release artifacts and runs them in other distributions. |
 

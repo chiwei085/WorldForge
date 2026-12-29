@@ -24,6 +24,8 @@ class RtabmapDb {
 
     // Lazy, in node-id order; throws std::runtime_error for unsupported data.
     std::generator<View> views() const;
+    // Calibration and poses only; does not decompress RGB or depth.
+    std::generator<View> camera_views() const;
 
    private:
     struct Impl;

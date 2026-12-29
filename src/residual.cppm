@@ -4,16 +4,7 @@ import std;
 import worldforge.observation;
 import worldforge.evidence;
 import worldforge.reconstruction;
-
-namespace wf {
-// Twice the signed area of (a, b, p) in pixels (Pineda's edge function). Swapping a and b must negate it
-// exactly, so a pixel on an edge two triangles share is never rejected by both. In double the products of
-// float differences are exact (24 + 24 significand bits <= 53), leaving one rounding, so FMA contraction
-// cannot break the symmetry.
-double edge(const Vec3& a, const Vec3& b, float x, float y) {
-    return double(a[0] - x) * (b[1] - y) - double(a[1] - y) * (b[0] - x);
-}
-}
+import worldforge.raster;
 
 export namespace wf {
 
@@ -28,7 +19,8 @@ struct Residual {
 };
 
 // With the reconstruction's input views, this measures self-consistency rather than ground-truth accuracy.
-Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> views) {
+Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> views,
+                  std::span<const float> face_precision = {}) {
     const std::vector<Vec3> normal = face_normals(m);
     const float s = f.params().voxel_size;
     Residual r;
@@ -39,38 +31,12 @@ Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> vi
         const float far = f.max_range(v);
         const int W = v.depth.width, H = v.depth.height;
         const auto& k = v.intrinsics;
-        const Pose cam_from_world = v.world_from_camera.inverse();
-        std::vector<float> zbuf(std::size_t(W) * H, std::numeric_limits<float>::infinity());
-        std::vector<int> face(std::size_t(W) * H, -1);
-        for (std::size_t qi = 0; qi < m.triangles.size(); ++qi) {
-            std::array<Vec3, 3> p;  // pixel x, pixel y, depth
-            bool ahead = true;
-            for (int i = 0; i < 3; ++i) {
-                const Vec3 c = cam_from_world * m.vertices[m.triangles[qi][i]];
-                ahead &= c[2] > 0;
-                p[i] = {k.fx * c[0] / c[2] + k.cx, k.fy * c[1] / c[2] + k.cy, c[2]};
-            }
-            // shortcut: skip triangles crossing the camera plane, add clipping if coverage suffers.
-            if (!ahead) continue;
-            {
-                const Vec3 &a = p[0], &b = p[1], &c = p[2];
-                const float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-                if (area == 0) continue;
-                const int x0 = std::max(0, int(std::ceil(std::min({a[0], b[0], c[0]})))),
-                          x1 = std::min(W - 1, int(std::floor(std::max({a[0], b[0], c[0]}))));
-                const int y0 = std::max(0, int(std::ceil(std::min({a[1], b[1], c[1]})))),
-                          y1 = std::min(H - 1, int(std::floor(std::max({a[1], b[1], c[1]}))));
-                for (int y = y0; y <= y1; ++y)
-                    for (int x = x0; x <= x1; ++x) {
-                        const double w0 = edge(b, c, x, y) / area, w1 = edge(c, a, x, y) / area,
-                                     w2 = edge(a, b, x, y) / area;
-                        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                        const float z = float(1 / (w0 / a[2] + w1 / b[2] + w2 / c[2]));  // perspective-correct
-                        const std::size_t px = std::size_t(y) * W + x;
-                        if (z < zbuf[px]) zbuf[px] = z, face[px] = int(qi);
-                    }
-            }
-        }
+        auto k_image = k;
+        k_image.width = W;
+        k_image.height = H;
+        const auto raster = rasterize(m.vertices, m.triangles, v.world_from_camera, k_image);
+        const auto& zbuf = raster.depth;
+        const auto& face = raster.face;
         const auto& R = v.world_from_camera.m;
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
@@ -87,7 +53,8 @@ Residual residual(const Mesh& m, const EvidenceField& f, std::generator<View> vi
                 const float error = (zbuf[px] - d) * std::abs(along_normal);
                 dist.push_back(error);
                 const auto p = v.world_from_camera * Vec3{ray[0] * d, ray[1] * d, d};
-                within_local += std::abs(error) <= std::min(f.precision_at(p), f.size(f.measurement_level(v, d)));
+                const float precision = face_precision.empty() ? f.precision_at(p) : face_precision[face[px]];
+                within_local += std::abs(error) <= std::min(precision, f.size(f.measurement_level(v, d)));
             }
     }
     if (dist.empty()) return r;

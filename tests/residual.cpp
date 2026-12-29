@@ -41,11 +41,24 @@ void valid_measurements() {
     v.max_depth = 3;
     check(wf::residual({}, f, views()).readings == 16, "camera-specific range overrides the shared default");
 }
+void near_plane_clipping() {
+    const std::vector<wf::Vec3> points{{-1, -1, -.1f}, {1, -1, 1}, {0, 1, 1}};
+    const std::vector<std::array<int, 3>> faces{{0, 1, 2}};
+    auto r = wf::rasterize(points, faces, wf::Pose{}, wf::Intrinsics{20, 20, 20, 20, 40, 40}, true);
+    check(std::ranges::count(r.face, 0) > 0, "triangles crossing the camera plane remain visible");
+    for (std::size_t i = 0; i < r.face.size(); ++i)
+        if (r.face[i] >= 0) {
+            const auto& w = r.barycentric[i];
+            check(near(w[0] + w[1] + w[2], 1, 1e-4f), "clipped barycentric weights sum to one");
+        }
+}
+
 }
 
 int main(int argc, char** argv) {
     return run({{"wall_where_seen", wall_where_seen},
                 {"short_reading", short_reading},
-                {"valid_measurements", valid_measurements}},
+                {"valid_measurements", valid_measurements},
+                {"near_plane_clipping", near_plane_clipping}},
                argc, argv);
 }

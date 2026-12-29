@@ -25,7 +25,7 @@ for image in "$@"; do
             touch /tmp/empty.db
             # an empty database must be opened, found wanting, and refused: exit 1 with a message
             status=0
-            "$wf" ingest /tmp/empty.db 2>/tmp/err || status=$?
+            "$wf" inspect /tmp/empty.db 2>/tmp/err || status=$?
             [ "$status" = 1 ] && grep -q "^wf:" /tmp/err || { echo "exit $status"; cat /tmp/err; exit 1; }
         ' sh "$wf"
     done

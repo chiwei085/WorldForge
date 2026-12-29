@@ -1,7 +1,8 @@
 # WorldForge
 
-Turns spatial observations from one or more RTAB-Map databases into a simulation scene: a closed, textured OpenUSD stage with physics
-colliders, in which every face says whether a sensor measured it or it was inferred.
+Develop simulation scenes from one or more RTAB-Map databases. WorldForge builds a closed, textured OpenUSD stage
+with physics colliders and measured/inferred face labels, then supports inspection, preview, measurement and comparison
+of the saved scene.
 
 ## Convert a map
 
@@ -81,28 +82,54 @@ See [how it works](docs/how-it-works.md).
 - The scene is only as consistent as the map's poses and camera calibration. Views that disagree
   about where a surface is blur it or lose it.
 
-## When a scene looks wrong
+## Develop a scene
 
-These commands are for investigating; none is needed to convert a map.
+The five commands return JSON on stdout; reconstruction progress goes to stderr. Inspection of an RTAB-Map
+recording reads poses and camera calibration without decoding its images. `--deep` measures actual RGB-D availability.
 
 ```sh
-./wf ingest map.db                   # a summary of what the database holds: nodes, views, depth, poses
-./wf evidence map.db [occupied.ply]  # the evidence field, optionally its solid voxels as a point cloud
-./wf residual map.db                 # how well a reconstruction reproduces the depth it was built from
+./wf inspect map.db
+./wf reconstruct map.db baseline.usda
+./wf inspect baseline.usda
+./wf preview baseline.usda baseline-preview/
+./wf residual baseline.usda
+./wf reconstruct map.db candidate.usda --smooth
+./wf compare baseline.usda candidate.usda --output comparison/
 ```
 
-All four commands accept the same recording and calibration options. `residual` rebuilds the mesh from
-the observations with the same reconstruction options, including the ceiling and smoothing. It reports
-coverage, residuals against the requested finest voxel and the local adaptive resolution.
-`--every N` samples every Nth node of each recording, including all its cameras. Residuals measure self-consistency with
-the calibrated observations and cannot establish accuracy against ground truth.
+USD commands use the real composed stage and require the OpenUSD Python bindings (`pip install usd-core`).
+Set `WF_PYTHON` to a Python executable with those bindings if it is not `python3`. The WF executable owns the
+interface and the headless CPU rendering and geometry analysis; no Isaac Sim is required. The reader supports
+WorldForge's mesh, evidence and material schema, including composed transforms.
 
-## More
+- `inspect scene.usda --region xmin,ymin,zmin,xmax,ymax,zmax` selects triangles whose bounds overlap the region.
+  It reports geometry, surface areas, topology, evidence labels, examples of anomalies in world coordinates,
+  source provenance and fusion statistics. Region counts describe the selected triangles, including their cut edges.
+- `preview` writes an overview and six PNG modes per camera: unlit albedo, shaded geometry, metric-range depth,
+  evidence (green measured, orange inferred), world normals and collision (blue, ground grey). The default cameras
+  sample the recorded trajectories; old scenes without poses use exterior views. Use `--eye x,y,z --target x,y,z`
+  to choose a specific camera, `--views other-preview/views.json` to repeat views, `--width` for image size and
+  `--depth-max` for the depth visualization range in metres. Each output directory has a `views.json` manifest.
+- `residual` evaluates the saved visual mesh against the source observations using the recorded calibrated poses;
+  it never reconstructs the scene. `--every N` samples every Nth node of each recording. Local tolerance uses
+  exported per-face precision. An external recording needs `--reference map.db --aligned` to confirm the common
+  world frame; `--source-config` and `--depth-scale` describe its calibration/poses. For older USDs without
+  provenance also supply `--voxel`. Residual measures observation consistency, not ground-truth accuracy.
+- `compare` checks a common frame via provenance, or `--same-frame` when the caller confirms it. It reports
+  geometry statistics and sampled depth differences using the same cameras. `--views` reuses a manifest,
+  `--tolerance` sets the difference threshold in metres, `--output` writes both previews and delta images, and
+  `--residual` evaluates both meshes against the baseline's source observations with a common tolerance and sample
+  interval. The depth differences describe the visible surfaces in the sampled views, not a full 3-D distance field.
+
+Reconstruction embeds source content fingerprints, resolved calibration and poses, engine identity, parameters,
+representative cameras and fusion statistics in USD metadata. Source file paths are absolute; the original recordings
+are needed only for residual evaluation. One disposable `.wf-fusion-cache` in the output directory stores the
+latest fused evidence. A different ceiling or smoothing setting reuses it, while changed input content,
+calibration, voxel size or engine invalidates it. Use `--no-cache` to bypass it. The cache is not part of the USD.
+
+### More
 
 | Purpose | Where |
 |---|---|
-| Convert a map | `wf reconstruct`, above |
-| Investigate an input or a reconstruction | `wf ingest`, `wf evidence`, `wf residual`, above |
 | How the scene is built | [docs/how-it-works.md](docs/how-it-works.md) |
-| Change the code and check it | [docs/development.md](docs/development.md): `mcpp build`, `tools/check.sh` |
-| Maintain the dependencies and publish releases | [docs/development.md](docs/development.md): packaging, smoke tests, reference build, CI |
+| Change the code, validate it and publish releases | [docs/development.md](docs/development.md) |

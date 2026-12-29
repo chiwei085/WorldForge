@@ -1,4 +1,4 @@
-// WF_IO_OUT=<dir> preserves output scenes for tools/usd_check.py.
+// WF_IO_OUT=<dir> preserves output scenes for tests/usd_check.py.
 import std;
 import worldforge;
 #include "support.hpp"

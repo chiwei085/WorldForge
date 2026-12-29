@@ -155,6 +155,26 @@ void ray_compatibility() {
         }
 }
 
+void cached_field() {
+    auto s = fuse(mixed_views());
+    std::stringstream bytes(std::ios::in | std::ios::out | std::ios::binary);
+    s.field.save(bytes);
+    const auto size = bytes.str().size();
+    bytes.seekg(0);
+    auto restored = wf::EvidenceField::restore(s.field.params(), bytes, size);
+    check(restored.observed() == s.field.observed() && restored.views() == s.field.views(),
+          "cache preserves leaf and view counts");
+    for (const auto& [voxel, e] : s.field.cells()) {
+        check(restored.state(voxel) == s.field.state(voxel), "cached occupancy");
+        const auto a = s.field.distance(voxel), b = restored.distance(voxel);
+        check(a.has_value() == b.has_value() && (!a || near(*a, *b, 1e-6f)), "cached distance");
+    }
+    const auto a = wf::collision(s.field, s.cameras, {.min_component = 0});
+    const auto b = wf::collision(restored, s.cameras, {.min_component = 0});
+    check(a.mesh.vertices == b.mesh.vertices && a.mesh.triangles == b.mesh.triangles,
+          "cache preserves collision geometry exactly");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -164,6 +184,7 @@ int main(int argc, char** argv) {
                 {"planar_merge", planar_merge},
                 {"untrusted_far", untrusted_far},
                 {"texture_scale", texture_scale},
-                {"ray_compatibility", ray_compatibility}},
+                {"ray_compatibility", ray_compatibility},
+                {"cached_field", cached_field}},
                argc, argv);
 }

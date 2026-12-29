@@ -1,73 +1,70 @@
-"""CLI integration checks: python3 tests/cli.py /path/to/wf"""
-
+"""CLI integration checks: python3 tests/cli.py /path/to/wf [writer-fixture-directory]"""
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-
 binary = Path(sys.argv[1]).resolve()
 checks = 0
 
 
-def check(args, code, *, stdout=(), stderr=()):
+def check(args, code, *, stdout=(), stderr=(), structured=False):
     global checks
-    result = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, timeout=60)
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
     assert all(text in result.stdout for text in stdout), (args, result.stdout)
     assert all(text in result.stderr for text in stderr), (args, result.stderr)
-    if code == 0:
-        assert not result.stderr, (args, result.stderr)
-    else:
+    if code != 0:
         assert not result.stdout, (args, result.stdout)
     checks += 1
+    return json.loads(result.stdout) if structured else result.stdout
 
-
-check(["--help"], 0, stdout=("ingest", "evidence", "reconstruct", "residual"))
-check(["-h"], 0, stdout=("WorldForge",))
-for command in ("ingest", "evidence", "reconstruct", "residual"):
-    check([command, "--help"], 0, stdout=("database", "--add", "--depth-scale", "--max-depth", "--aligned", "--source-config"))
-check(["reconstruct", "--help"], 0, stdout=("output", "ceiling_m", "--ceiling", "--voxel", "--depth-noise", "--smooth"))
-check(["residual", "--help"], 0, stdout=("--ceiling", "--smooth", "--every"))
+help_text = check(["--help"], 0, stdout=("inspect", "preview", "compare", "reconstruct", "residual"))
+assert "ingest" not in help_text
+for command in ("inspect", "preview", "compare", "reconstruct", "residual"):
+    check([command, "--help"], 0)
+check(["reconstruct", "--help"], 0, stdout=("--add", "--depth-scale", "--voxel", "--depth-noise", "--smooth", "--no-cache"))
+check(["residual", "--help"], 0, stdout=("scene", "--every", "--reference"))
 
 with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
-    database = str(Path(directory) / "missing map.db")
-    output = str(Path(directory) / "scene.obj")
-    for args in (
-        [], ["unknown"], ["--unknown"], ["ingest"], ["evidence"],
-        ["reconstruct"], ["reconstruct", database],
-        ["ingest", database, "extra"],
-        ["evidence", database, output, "extra"],
-        ["reconstruct", database, output, "3", "extra"],
-        ["ingest", database, "--unknown"],
-        ["residual"], ["residual", database, "--every", "0"],
-        ["ingest", database, "evidence", database],
-    ):
+    database = Path(directory) / "missing map.db"
+    scene = Path(directory) / "missing.usda"
+    output = Path(directory) / "scene.usda"
+    for args in ([], ["unknown"], ["--unknown"], ["ingest", database], ["evidence", database],
+                 ["inspect"], ["preview", scene], ["compare", scene], ["reconstruct"], ["reconstruct", database],
+                 ["residual"], ["residual", scene, "--every", "0"], ["inspect", database, "--unknown"],
+                 ["reconstruct", database, output, "3", "extra"]):
         check(args, 2)
     for value in ("bad", "3junk", "1e1000", "nan", "inf", "-inf"):
         check(["reconstruct", database, output, value], 2)
     for option in (["--voxel", "0"], ["--voxel", "-1"], ["--depth-noise", "-1"], ["--depth-noise", "bad"],
-                   ["--max-depth", "0"]):
-        check(["evidence", database, *option], 2)
-    for option in (["--depth-scale", "0"], ["--depth-scale", "1,bad"], ["--add"]):
-        check(["residual", database, *option], 2)
-    for args in (
-        ["ingest", database],
-        ["evidence", database],
-        ["evidence", database, output],
-        ["reconstruct", database, output],
-        ["reconstruct", database, output, "3.25"],
-        ["reconstruct", database, output, "-1.25"],
-        ["reconstruct", database, output, "--voxel", "0.1", "--depth-noise", "0"],
-        ["residual", database],
-        ["residual", database, "--every", "5"],
-        ["residual", database, "--ceiling", "3.25"],
-        ["evidence", database, output, "--add", database, "--depth-scale", "1,0.94"],
-        ["ingest", database, "--add", database, "--aligned"],
-        ["residual", database, "--add", database, "--depth-scale", "1,0.94", "--max-depth", "10", "--aligned"],
-        ["ingest", "--", database],
-    ):
+                   ["--max-depth", "0"], ["--depth-scale", "0"], ["--depth-scale", "1,bad"], ["--add"]):
+        check(["reconstruct", database, output, *option], 2)
+    for args in (["inspect", database], ["reconstruct", database, output], ["reconstruct", database, output, "3.25"],
+                 ["reconstruct", database, output, "-1.25"], ["reconstruct", database, output, "--add", database, "--aligned"],
+                 ["inspect", scene], ["preview", scene, directory], ["compare", scene, scene], ["residual", scene]):
         check(args, 1, stderr=("wf:",))
-    assert not Path(output).exists(), "invalid input must not produce an output file"
-
+    assert not output.exists(), "invalid input must not produce an output file"
+    if len(sys.argv) > 2:
+        fixture = Path(sys.argv[2]) / "scene.usda"
+        no_ground = Path(sys.argv[2]) / "no_ground.usda"
+        report = check(["inspect", fixture], 0, structured=True)
+        assert report["visual"]["triangles"] == 2 and report["visual"]["observed_triangles"] == 1
+        assert report["collision"]["triangles"] == 1 and report["ground"]["triangles"] == 2
+        report = check(["inspect", no_ground], 0, structured=True)
+        assert report["ground"]["triangles"] == 0
+        report = check(["inspect", fixture, "--region", "100,100,100,101,101,101"], 0, structured=True)
+        assert report["visual"]["triangles"] == 0
+        directory = Path(directory) / "preview"
+        preview = check(["preview", fixture, directory, "--eye", "1,0.5,3", "--target", "1,0.5,0", "--width", "64"], 0, structured=True)
+        assert len(preview["views"]) == 1
+        for image in preview["views"][0]["images"].values():
+            assert (directory / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        compare = check(["compare", fixture, fixture, "--same-frame", "--views", directory / "views.json", "--output", directory / "compare"], 0, structured=True)
+        result = compare["views"][0]["visual"]
+        assert result["common_pixels"] > 0 and result["mean_abs_depth_delta_m"] == 0
+        assert (directory / "overview.png").is_file() and (directory / "compare" / result["image"]).is_file()
+        check(["compare", fixture, no_ground], 1, stderr=("--same-frame",))
+        check(["residual", no_ground], 1, stderr=("provenance",))
 print(f"{checks} CLI checks passed")

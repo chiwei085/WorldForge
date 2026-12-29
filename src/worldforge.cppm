@@ -8,3 +8,5 @@ export import worldforge.collision;
 export import worldforge.texture;
 export import worldforge.residual;
 export import worldforge.io;
+export import worldforge.artifact;
+export import worldforge.raster;
