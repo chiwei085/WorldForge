@@ -6,18 +6,7 @@ namespace {
 constexpr float finest = .025f;
 constexpr float wall_z = 2.0125f;
 
-struct Scene {
-    wf::EvidenceField field{{.voxel_size = finest, .depth_noise = 0}};
-    std::vector<wf::Vec3> cameras;
-};
-
-Scene fuse(const std::vector<wf::View>& views) {
-    Scene s;
-    s.cameras = wf::fuse(s.field, [&]() -> std::generator<wf::View> {
-        for (const auto& v : views) co_yield v;
-    });
-    return s;
-}
+constexpr wf::EvidenceParams params{.voxel_size = finest, .depth_noise = 0};
 
 std::vector<wf::View> mixed_views() {
     auto far = camera({.0125f, .0125f, .0125f}, forward, 2, 32, 20);
@@ -27,7 +16,7 @@ std::vector<wf::View> mixed_views() {
 
 void multiscale_surface() {
     const auto views = mixed_views();
-    auto s = fuse(views);
+    auto s = fuse(views, params);
     const auto& f = s.field;
     std::size_t fine = 0, coarse = 0, equivalent = 0;
     for (const auto& [v, e] : f.cells()) {
@@ -46,9 +35,9 @@ void multiscale_surface() {
     check(f.level_at(f.voxel_of({.7f, .0125f, wall_z + .01f})) > 0, "far-only surface remains coarse");
     check(f.state(f.voxel_of({.0125f, .0125f, wall_z + .03f})) == wf::Occupancy::occupied,
           "surface exists at the fine scale");
-    const auto render = wf::reconstruct(f, s.cameras, {.close_gaps = false}).mesh;
+    const auto render = wf::reconstruct(f, s.cameras).mesh;
     check(!render.triangles.empty() && closed_oriented(render.triangles), "mixed levels close into an oriented mesh");
-    const auto collision = wf::collision(f, s.cameras, {.min_component = 0}).mesh;
+    const auto collision = wf::collision(f, s.cameras).mesh;
     int central = 0, accurate = 0;
     for (const auto& p : collision.vertices)
         if (p[2] > 1.7f && std::abs(p[0]) < .6f && std::abs(p[1]) < .6f) {
@@ -61,9 +50,9 @@ void multiscale_surface() {
 
 void order_independent() {
     auto views = mixed_views();
-    auto a = fuse(views);
+    auto a = fuse(views, params);
     std::ranges::reverse(views);
-    auto b = fuse(views);
+    auto b = fuse(views, params);
     std::map<wf::Voxel, int> expected, actual;
     for (const auto& [v, e] : a.field.cells()) expected[v] = e.level;
     for (const auto& [v, e] : b.field.cells()) actual[v] = e.level;
@@ -77,7 +66,7 @@ void unknown_and_detail() {
     for (int y = 14; y <= 18; ++y)
         for (int x = 14; x <= 18; ++x) v.depth.pixels[y * 32 + x] = .8f;
     for (int i = 0; i < 4; ++i) views.push_back(views[0]);
-    auto s = fuse(views);
+    auto s = fuse(views, params);
     const auto& f = s.field;
     const auto detail = f.voxel_of({.0125f, .0125f, 1.83f});
     check(f.level_at(detail) == 0 && f.state(detail) == wf::Occupancy::occupied,
@@ -86,17 +75,17 @@ void unknown_and_detail() {
     auto missing = mixed_views().front();
     for (int y = 0; y < missing.depth.height; ++y)
         for (int x = 0; x < missing.depth.width / 2; ++x) missing.depth.pixels[y * missing.depth.width + x] = 0;
-    auto partial = fuse({missing});
+    auto partial = fuse({missing}, params);
     check(partial.field.state(partial.field.voxel_of({-.35f, .0125f, 1.f})) == wf::Occupancy::unknown,
           "invalid measurements never declare an entire coarse cell free");
 }
 
 void planar_merge() {
-    auto s = fuse({camera({.0125f, .0125f, .0125f}, forward, 1.031f, 80, 100)});
+    auto s = fuse({camera({.0125f, .0125f, .0125f}, forward, 1.031f, 80, 100)}, params);
     int merged = 0;
     for (const auto& [origin, e] : s.field.cells()) merged += e.interpolated && e.level > 0;
     check(merged > 0, "smooth surfaces use larger cells while retaining finest-grid signs");
-    const auto c = wf::collision(s.field, s.cameras, {.min_component = 0});
+    const auto c = wf::collision(s.field, s.cameras);
     int n = 0, accurate = 0;
     for (const auto& p : c.mesh.vertices)
         if (p[2] > .8f && std::abs(p[0]) < .2f && std::abs(p[1]) < .2f) {
@@ -109,7 +98,7 @@ void planar_merge() {
 void untrusted_far() {
     auto v = camera({.0125f, .0125f, .0125f}, forward, 6, 16, 16);
     v.depth_noise = .1f;
-    auto s = fuse({v});
+    auto s = fuse({v}, params);
     check(s.field.state(s.field.voxel_of({.0125f, .0125f, 2.f})) == wf::Occupancy::unknown,
           "readings beyond even the coarsest surface scale do not carve distant phantom free space");
 }
@@ -117,7 +106,7 @@ void untrusted_far() {
 void texture_scale() {
     auto v = camera({0, 0, 0}, forward, 1, 200, 200);
     v.color = {200, 200, 3, std::vector<std::uint8_t>(200 * 200 * 3, 150)};
-    auto s = fuse({v});
+    auto s = fuse({v}, params);
     const wf::Mesh mesh{{{-.1f, -.1f, 1},
                          {-.1f, -.05f, 1},
                          {-.05f, -.1f, 1},
@@ -134,29 +123,24 @@ void texture_scale() {
           "large observed faces retain image detail and inferred colors use compact tiles");
 }
 
-void ray_compatibility() {
-    const auto view = camera({.05f, .05f, .05f}, forward, 1.48f);
-    wf::EvidenceField fixed({.voxel_size = .1f, .depth_noise = 0}), adaptive({.voxel_size = .1f, .depth_noise = 0});
-    fixed.integrate(view);
-    wf::fuse(adaptive, [&]() -> std::generator<wf::View> { co_yield view; });
+// The wall at z = 1.53 m, sampled where its rays miss voxel centres.
+void distance_at_wall() {
+    const auto f = fuse({camera({.05f, .05f, .05f}, forward, 1.48f)}).field;
     for (int z = 13; z <= 16; ++z)
         for (int x : {-2, 0, 2}) {
             const wf::Voxel v{x, 0, z};
-            if (fixed.state(v) == wf::Occupancy::unknown) continue;
-            check(adaptive.state(v) == fixed.state(v),
-                  "adaptive and fixed rays retain the same near-surface occupancy");
-            const auto a = fixed.distance(v), b = adaptive.distance(v);
-            if (a && b)
-                check(
-                    near(*a, std::clamp(*b, -fixed.truncation(), fixed.truncation()), .025f),
-                    std::format(
-                        "adaptive approximation retains the fixed evidence distance: x={}, z={}, level={}, fixed={}, adaptive={}",
-                        x, z, adaptive.level_at(v), *a, *b));
+            const float want = 1.53f - f.center(v)[2];
+            const auto d = f.distance(v);
+            check(f.state(v) == (want > 0 ? wf::Occupancy::free : wf::Occupancy::occupied), "sides of the wall");
+            // Beyond the finest band, a free leaf holds its own, wider truncation.
+            check(
+                d && (want > f.truncation() ? *d >= f.truncation() : near(*d, std::max(want, -f.truncation()), .045f)),
+                std::format("distance to the wall: x={}, z={}, got {}, want {}", x, z, d.value_or(0), want));
         }
 }
 
 void cached_field() {
-    auto s = fuse(mixed_views());
+    auto s = fuse(mixed_views(), params);
     std::stringstream bytes(std::ios::in | std::ios::out | std::ios::binary);
     s.field.save(bytes);
     const auto size = bytes.str().size();
@@ -169,16 +153,15 @@ void cached_field() {
         const auto a = s.field.distance(voxel), b = restored.distance(voxel);
         check(a.has_value() == b.has_value() && (!a || near(*a, *b, 1e-6f)), "cached distance");
     }
-    const auto a = wf::collision(s.field, s.cameras, {.min_component = 0});
-    const auto b = wf::collision(restored, s.cameras, {.min_component = 0});
+    const auto a = wf::collision(s.field, s.cameras);
+    const auto b = wf::collision(restored, s.cameras);
     check(a.mesh.vertices == b.mesh.vertices && a.mesh.triangles == b.mesh.triangles,
           "cache preserves collision geometry exactly");
 }
 
 void cache_file() {
     const auto path = std::filesystem::temp_directory_path() / std::format("wf-cache-{}", std::random_device{}());
-    auto s = fuse(mixed_views());
-    const auto params = s.field.params();
+    auto s = fuse(mixed_views(), params);
     const auto observed = s.field.observed();
     const wf::FusionCache cache(path, "key");
     check(!cache.load(params), "no cache yet");
@@ -205,7 +188,7 @@ int main(int argc, char** argv) {
                 {"planar_merge", planar_merge},
                 {"untrusted_far", untrusted_far},
                 {"texture_scale", texture_scale},
-                {"ray_compatibility", ray_compatibility},
+                {"distance_at_wall", distance_at_wall},
                 {"cached_field", cached_field},
                 {"cache_file", cache_file}},
                argc, argv);

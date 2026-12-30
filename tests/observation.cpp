@@ -1,6 +1,5 @@
 import std;
-import worldforge.observation;
-import worldforge.source_config;
+import worldforge;
 #include "support.hpp"
 
 namespace {
@@ -36,7 +35,7 @@ void pose_transform() {
 
 void observation_sources() {
     wf::ObservationSource source;
-    source.read = []() -> std::generator<wf::View> {
+    source.read = [](int) -> std::generator<wf::View> {
         for (int i = 0; i < 2; ++i) {
             auto v = camera({1, 0, 0}, forward, 2, 3, 2);
             v.camera = i;
@@ -62,7 +61,7 @@ void observation_sources() {
         check(count == 80, "arbitrary recordings and replay");
     }
     std::size_t sampled = 0;
-    for (const auto& v : observations.sampled(3)) {
+    for (const auto& v : observations.views(3)) {
         check(v.source == sampled / 2, "every recording contributes its first node");
         ++sampled;
     }

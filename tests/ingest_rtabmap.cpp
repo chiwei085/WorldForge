@@ -1,7 +1,6 @@
 // Requires a user-supplied map: WF_TEST_DB=/path/to/rtabmap.db mcpp test ingest_rtabmap.
 import std;
-import worldforge.observation;
-import worldforge.ingest.rtabmap;
+import worldforge;
 #include "support.hpp"
 
 namespace {

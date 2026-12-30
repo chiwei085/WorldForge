@@ -1,0 +1,229 @@
+--- a/corelib/include/rtabmap/core/Signature.h
++++ b/corelib/include/rtabmap/core/Signature.h
+@@ -29,7 +29,6 @@
+ 
+ #include "rtabmap/core/rtabmap_core_export.h" // DLL export/import defines
+ 
+-#include <pcl/point_types.h>
+ #include <opencv2/core/core.hpp>
+ #if CV_MAJOR_VERSION < 5
+ #include <opencv2/features2d/features2d.hpp>
+--- a/corelib/src/DBDriverSqlite3.cpp
++++ b/corelib/src/DBDriverSqlite3.cpp
+@@ -31,7 +31,6 @@
+ #include "rtabmap/core/Signature.h"
+ #include "rtabmap/core/VisualWord.h"
+ #include "rtabmap/core/VWDictionary.h"
+-#include "rtabmap/core/util3d.h"
+ #include "rtabmap/core/Compression.h"
+ #include "DatabaseSchema_sql.h"
+ #include "DatabaseSchema_0_22_0_sql.h"
+@@ -3968,7 +3967,7 @@
+ 				visualWords.insert(visualWords.end(), std::make_pair(visualWordId, visualWordsKpts.size()-1));
+ 				visualWords3.push_back(depth);
+ 
+-				if(allWords3NaN && util3d::isFinite(depth))
++				if(allWords3NaN && uIsFinite(depth.x) && uIsFinite(depth.y) && uIsFinite(depth.z))
+ 				{
+ 					allWords3NaN = false;
+ 				}
+--- a/corelib/src/Parameters.cpp
++++ b/corelib/src/Parameters.cpp
+@@ -39,7 +39,6 @@
+ #include <iomanip>
+ #include "SimpleIni.h"
+ #include <opencv2/core/version.hpp>
+-#include <pcl/pcl_config.h>
+ #include <opencv2/opencv_modules.hpp>
+ #ifndef DISABLE_VTK
+ #include <vtkVersion.h>
+@@ -641,8 +640,10 @@
+ 
+ 				int spacing = 30;
+ 				std::cout << str << std::setw(spacing - str.size()) << RTABMAP_VERSION << std::endl;
++#ifdef PCL_VERSION_PRETTY
+ 				str = "PCL:";
+ 				std::cout << str << std::setw(spacing - str.size()) << PCL_VERSION_PRETTY << std::endl;
++#endif
+ 				str = "With VTK:";
+ #ifndef DISABLE_VTK
+ 				std::cout << str << std::setw(spacing - str.size()) << vtkVersion::GetVTKVersion() << std::endl;
+--- a/corelib/src/SensorData.cpp
++++ b/corelib/src/SensorData.cpp
+@@ -28,7 +28,6 @@
+ 
+ #include "rtabmap/core/SensorData.h"
+ #include "rtabmap/core/Compression.h"
+-#include "rtabmap/core/util3d_transforms.h"
+ #include "rtabmap/utilite/ULogger.h"
+ #include <rtabmap/utilite/UMath.h>
+ #include <rtabmap/utilite/UConversion.h>
+@@ -37,6 +36,15 @@
+ {
+ 
+ namespace {
++// as util3d::transformPoint()
++cv::Point3f transformPoint(const cv::Point3f & point, const Transform & transform)
++{
++	return cv::Point3f(
++			transform (0, 0) * point.x + transform (0, 1) * point.y + transform (0, 2) * point.z + transform (0, 3),
++			transform (1, 0) * point.x + transform (1, 1) * point.y + transform (1, 2) * point.z + transform (1, 3),
++			transform (2, 0) * point.x + transform (2, 1) * point.y + transform (2, 2) * point.z + transform (2, 3));
++}
++
+ bool isOccupancyGridLayerFormatSupported(const cv::Mat & layer)
+ {
+ 	if(layer.empty())
+@@ -1139,7 +1147,7 @@
+ 		{
+ 			if(_cameraModels[i].isValidForProjection() && !_cameraModels[i].localTransform().isNull())
+ 			{
+-				cv::Point3f ptInCameraFrame = util3d::transformPoint(pt, _cameraModels[i].localTransform().inverse());
++				cv::Point3f ptInCameraFrame = transformPoint(pt, _cameraModels[i].localTransform().inverse());
+ 				if(ptInCameraFrame.z > 0.0f)
+ 				{
+ 					int u, v;
+@@ -1159,7 +1167,7 @@
+ 		{
+ 			if(_stereoCameraModels[i].isValidForProjection() && !_stereoCameraModels[i].localTransform().isNull())
+ 			{
+-				cv::Point3f ptInCameraFrame = util3d::transformPoint(pt, _stereoCameraModels[i].localTransform().inverse());
++				cv::Point3f ptInCameraFrame = transformPoint(pt, _stereoCameraModels[i].localTransform().inverse());
+ 				if(ptInCameraFrame.z > 0.0f)
+ 				{
+ 					int u, v;
+--- a/corelib/src/Signature.cpp
++++ b/corelib/src/Signature.cpp
+@@ -26,8 +26,6 @@
+ */
+ 
+ #include "rtabmap/core/Signature.h"
+-#include "rtabmap/core/EpipolarGeometry.h"
+-#include "rtabmap/core/Memory.h"
+ #include "rtabmap/core/Compression.h"
+ #include <opencv2/highgui/highgui.hpp>
+ 
+@@ -276,12 +274,18 @@
+ 
+ 		if(!s.isBadSignature() && !this->isBadSignature())
+ 		{
+-			std::list<std::pair<int, std::pair<int, int> > > pairs;
++			size_t pairs = 0; // as EpipolarGeometry::findPairs()
+ 			int totalWords = ((int)_words.size()-_invalidWordsCount)>((int)words.size()-s.getInvalidWordsCount())?((int)_words.size()-_invalidWordsCount):((int)words.size()-s.getInvalidWordsCount());
+ 			UASSERT(totalWords > 0);
+-			EpipolarGeometry::findPairs(words, _words, pairs);
++			for(int id : uUniqueKeys(words))
++			{
++				if(id >= 0)
++				{
++					pairs += std::min(words.count(id), _words.count(id));
++				}
++			}
+ 
+-			similarity = float(pairs.size()) / float(totalWords);
++			similarity = float(pairs) / float(totalWords);
+ 		}
+ 	}
+ 	return similarity;
+--- a/corelib/src/Transform.cpp
++++ b/corelib/src/Transform.cpp
+@@ -27,9 +27,7 @@
+ 
+ #include <rtabmap/core/Transform.h>
+ 
+-#include <pcl/common/eigen.h>
+-#include <pcl/common/common.h>
+-#include <rtabmap/core/util3d.h>
++#include <Eigen/Geometry>
+ #include <rtabmap/utilite/UConversion.h>
+ #include <rtabmap/utilite/UMath.h>
+ #include <rtabmap/utilite/ULogger.h>
+@@ -38,6 +36,33 @@
+ 
+ namespace rtabmap {
+ 
++namespace {
++// as pcl::getTransformation()
++Eigen::Affine3f getTransformation(float x, float y, float z, float roll, float pitch, float yaw)
++{
++	float A = std::cos(yaw), B = std::sin(yaw), C = std::cos(pitch), D = std::sin(pitch),
++			E = std::cos(roll), F = std::sin(roll), DE = D*E, DF = D*F;
++	Eigen::Affine3f t;
++	t(0,0) = A*C;  t(0,1) = A*DF - B*E;  t(0,2) = B*F + A*DE;  t(0,3) = x;
++	t(1,0) = B*C;  t(1,1) = A*E + B*DF;  t(1,2) = B*DE - A*F;  t(1,3) = y;
++	t(2,0) = -D;   t(2,1) = C*F;         t(2,2) = C*E;         t(2,3) = z;
++	t(3,0) = 0;    t(3,1) = 0;           t(3,2) = 0;           t(3,3) = 1;
++	return t;
++}
++
++// as pcl::getTranslationAndEulerAngles()
++void eulerAngles(const Eigen::Affine3f & t, float & x, float & y, float & z, float & roll, float & pitch, float & yaw)
++{
++	x = t(0,3);
++	y = t(1,3);
++	z = t(2,3);
++	roll = std::atan2(t(2,1), t(2,2));
++	pitch = std::asin(-t(2,0));
++	yaw = std::atan2(t(1,0), t(0,0));
++}
++}
++
++
+ Transform::Transform() : data_(cv::Mat::zeros(3,4,CV_32FC1))
+ {
+ }
+@@ -91,7 +116,7 @@
+ 
+ Transform::Transform(float x, float y, float z, float roll, float pitch, float yaw)
+ {
+-	Eigen::Affine3f t = pcl::getTransformation (x, y, z, roll, pitch, yaw);
++	Eigen::Affine3f t = getTransformation (x, y, z, roll, pitch, yaw);
+ 	*this = fromEigen3f(t);
+ }
+ 
+@@ -115,7 +140,7 @@
+ 
+ Transform::Transform(float x, float y, float theta)
+ {
+-	Eigen::Affine3f t = pcl::getTransformation (x, y, 0, 0, 0, theta);
++	Eigen::Affine3f t = getTransformation (x, y, 0, 0, 0, theta);
+ 	*this = fromEigen3f(t);
+ }
+ 
+@@ -277,13 +302,13 @@
+ 
+ void Transform::getTranslationAndEulerAngles(float & x, float & y, float & z, float & roll, float & pitch, float & yaw) const
+ {
+-	pcl::getTranslationAndEulerAngles(toEigen3f(), x, y, z, roll, pitch, yaw);
++	eulerAngles(toEigen3f(), x, y, z, roll, pitch, yaw);
+ }
+ 
+ void Transform::getEulerAngles(float & roll, float & pitch, float & yaw) const
+ {
+ 	float x,y,z;
+-	pcl::getTranslationAndEulerAngles(toEigen3f(), x, y, z, roll, pitch, yaw);
++	eulerAngles(toEigen3f(), x, y, z, roll, pitch, yaw);
+ }
+ 
+ void Transform::getTranslation(float & x, float & y, float & z) const
+--- a/Version.h.in
++++ b/Version.h.in
+@@ -96,6 +96,7 @@
+ @APRILTAG@#define RTABMAP_APRILTAG
+ @APRILTAG_ARUCO@#define RTABMAP_APRILTAG_WITH_ARUCO
+ 
++#if __has_include(<pcl/pcl_config.h>) // reading a database takes no PCL
+ #include <pcl/pcl_config.h>
+ 
+ #if PCL_VERSION_COMPARE(>, 1, 11, 1)
+@@ -107,6 +108,10 @@
+ #include <pcl/pcl_macros.h>
+ #define RTABMAP_PCL_INDEX pcl::uint32_t
+ #endif
++#else // as PCL 1.15.1
++#define PCL_VERSION_COMPARE(OP, MAJ, MIN, PATCH) (101501 OP (MAJ) * 100000 + (MIN) * 100 + (PATCH))
++#define RTABMAP_PCL_INDEX int
++#endif
+ 
+ #endif /* VERSION_H_ */
+ 

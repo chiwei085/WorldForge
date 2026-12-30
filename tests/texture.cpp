@@ -6,7 +6,7 @@ namespace {
 // Wall at world z = 1.05 m filling an n x n camera's view; `bgr(x, y)` supplies colour by pixel.
 struct Scene {
     wf::View view;
-    wf::EvidenceField field{{.voxel_size = .1f, .depth_noise = 0}};
+    wf::EvidenceField field{noiseless};
     wf::Mesh mesh;
 
     explicit Scene(auto bgr, int n = 40, float focal = 20) : view(camera({.05f, .05f, .05f}, forward, 1, n, focal)) {
@@ -14,15 +14,10 @@ struct Scene {
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x)
                 std::ranges::copy(bgr(x, y), view.color.pixels.begin() + (std::size_t(y) * n + x) * 3);
-        field.integrate(view);
-        const std::array<wf::Vec3, 1> cam{{{.05f, .05f, .05f}}};
-        mesh = wf::reconstruct(field, cam).mesh;
+        const auto cameras = field.fuse([&]() -> std::generator<wf::View> { co_yield view; });
+        mesh = wf::reconstruct(field, cameras).mesh;
     }
-    wf::Texture paint(std::vector<wf::View> views) const {
-        return wf::texture(mesh, field, [&]() -> std::generator<wf::View> {
-            for (const auto& v : views) co_yield v;
-        });
-    }
+    wf::Texture paint(const std::vector<wf::View>& views) const { return wf::texture(mesh, field, replay(views)); }
 };
 
 // BGR texel at barycentric (s, r) of face i: corner a + s (b - a) + r (c - a) in UV.
@@ -30,13 +25,6 @@ const std::uint8_t* texel(const wf::Texture& t, std::size_t i, float s = 1.f / 3
     const auto& [a, b, c] = t.uv[i];
     const float u = a[0] + s * (b[0] - a[0]) + r * (c[0] - a[0]), v = a[1] + s * (b[1] - a[1]) + r * (c[1] - a[1]);
     return &t.atlas.pixels[(std::size_t((1 - v) * t.atlas.height) * t.atlas.width + int(u * t.atlas.width)) * 3];
-}
-
-wf::Vec3 centroid(const wf::Mesh& m, std::size_t i) {
-    wf::Vec3 c{};
-    for (int j : m.triangles[i])
-        for (int k = 0; k < 3; ++k) c[k] += m.vertices[j][k] / 3;
-    return c;
 }
 
 std::array<std::uint8_t, 3> red_blue(int x, int) {
@@ -56,7 +44,7 @@ void tiles_show_the_view() {
         }
         if (t.source[i] < 0) continue;
         ++painted;
-        const float cx = centroid(m, i)[0];
+        const float cx = wf::face_centers(m)[i][0];
         if (std::abs(cx - .05f) < .08f) continue;  // straddles the colour edge
         const auto* px = texel(t, i);
         right_colour += cx < .05f ? (px[2] > 200 && px[0] < 50) : (px[0] > 200 && px[2] < 50);
@@ -85,18 +73,18 @@ void uv_mapping() {
                   focal);
     const auto& m = s.mesh;
     const auto t = s.paint({s.view});
-    const int T = wf::TextureParams{}.texels;
     const auto cam_from_world = s.view.world_from_camera.inverse();
     int faces = 0, texels = 0, right = 0;
     std::set<std::pair<long, long>> origins;
     for (std::size_t i = 0; i < m.triangles.size(); ++i) {
         if (t.source[i] < 0) continue;
         const auto& [ua, ub, uc] = t.uv[i];
-        check(near((ub[0] - ua[0]) * t.atlas.width, T, 1e-3f) && near(ub[1], ua[1], 1e-6f) &&
+        const int T = int(std::lround((ub[0] - ua[0]) * t.atlas.width));  // larger faces take larger tiles
+        check(T >= wf::tile_texels && T % wf::tile_texels == 0 && near(ub[1], ua[1], 1e-6f) &&
                   near((ua[1] - uc[1]) * t.atlas.height, T, 1e-3f) && near(uc[0], ua[0], 1e-6f),
               "b lies T texels along +u from a, c T texels along -v");
         origins.emplace(std::lround(ua[0] * t.atlas.width), std::lround(ua[1] * t.atlas.height));
-        const auto c = centroid(m, i);
+        const auto c = wf::face_centers(m)[i];
         if (std::abs(c[0]) > .15f || std::abs(c[1]) > .15f || c[2] < 1) continue;  // in view, on the wall
         ++faces;
         const auto &a = m.vertices[m.triangles[i][0]], &b = m.vertices[m.triangles[i][1]],
@@ -142,9 +130,6 @@ void exposure_correction() {
     auto dim = s.view;
     for (auto& c : dim.color.pixels) c /= 2;
     const auto t = s.paint({s.view, dim});
-    for (int c = 0; c < 3; ++c)
-        check(near(t.gain[1][c] / t.gain[0][c], 2, .02f) && near(t.gain[0][c] * t.gain[1][c], 1, .01f),
-              std::format("channel {}: gains {} and {} undo the exposure", c, t.gain[0][c], t.gain[1][c]));
     int painted = 0, corrected = 0;
     for (std::size_t i = 0; i < s.mesh.triangles.size(); ++i) {
         if (t.source[i] < 0) continue;

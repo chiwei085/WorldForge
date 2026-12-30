@@ -15,6 +15,7 @@ package = {
     mcpp = {
         schema = "0.1",
         language = "c++23", import_std = false,
+        license_files = { "*/LICENSE*" },
         modules = { "cli11" },
         include_dirs = { "*/include" },
         cxxflags = { "-DCLI11_COMPILE" },
