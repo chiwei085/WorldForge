@@ -12,30 +12,64 @@ orange for inferred surfaces) and collider from left to right. Data from the
 [ICL-NUIM](https://www.doc.ic.ac.uk/~ahanda/VaFRIC/iclnuim.html) living room, Handa et al. 2014,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
-## How accurate it is
+## Does a robot meet the same world?
 
-Measured against the true surface of the ICL-NUIM living room, from 30 frames with simulated sensor noise and true camera
-poses. Every tool gets the same recording. The F-score balances how much of the mesh is right with how much of the visible
-room it covers, within 5 cm and within 2 cm.
+A scene is useful for simulation if a robot is stopped where the real room would stop it, and nowhere else. The
+[benchmark](docs/benchmark.md) checks that against a room whose true geometry is known, for every position and heading of
+a Nova Carter.
 
-| Mesh | F-score, 5 cm | F-score, 2 cm | Mean error | Triangles |
-|---|---|---|---|---|
-| **`wf` collider, 5 cm voxels (default)** | **98.2%** | 75.6% | 1.5 cm | **45 k** |
-| Open3D TSDF, 5 cm voxels | 97.2% | 76.4% | 1.4 cm | 79 k |
-| **`wf` collider, 2 cm voxels** | 98.5% | **88.2%** | **1.1 cm** | 335 k |
-| Open3D TSDF, 2 cm voxels | **98.8%** | 82.5% | 1.3 cm | 651 k |
-| `rtabmap-export --mesh` | 95.8% | 80.4% | 2.1 cm | 285 k |
-| `wf` visual mesh, 5 cm voxels | 91.6% | 65.4% | 4.4 cm | 72 k |
+![Floor plans of two recordings comparing where the robot fits](docs/images/where-a-robot-fits.png)
 
-- At the same voxel size the collider is about as accurate as Open3D's fusion with 43 to 49% fewer triangles, and at 2 cm
-  voxels it puts the most surface within 2 cm of the truth.
-- The visual mesh scores lower because it is closed: it also covers what no camera saw. Its `inferred` label marks those
-  faces.
-- Without noise, Open3D with 2 cm voxels is the most accurate. This is one synthetic room with perfect poses; real maps
-  add drift and calibration error. [All results, the method and how to repeat it](docs/benchmark.md).
+*Default scenes from two recordings of the ICL-NUIM living room, with sensor noise and RTAB-Map's own drifting poses.
+Green: the robot can get there in the room and in the scene. Orange: only in the room. Blue: only in the scene. Black: the
+collider; grey: real obstacles that it lacks.*
 
-On four real recordings of 175 to 259 MB, a scene takes one to one and a half minutes on a 28-thread desktop. In Isaac Sim
-5.1 a Nova Carter drove on all four colliders until an obstacle stopped it.
+All methods use the same noisy depth frames and RTAB-Map camera poses within each trajectory. Open3D TSDF meshes have
+loose pieces removed. Open3D and `rtabmap-export --mesh` are evaluated with a perfect floor plane, while `wf` uses its own
+reconstructed floor.
+
+- **False obstacles ↓** — percentage of poses free in the real room that the scene blocks.
+- **Missed obstacles ↓** — percentage of poses blocked by observed real surfaces that the scene leaves free.
+- **Reachable agreement ↑** — intersection over union (IoU) of the reachable pose sets, excluding poses blocked only by
+  unseen surfaces. 1.00 is perfect agreement.
+
+### Trajectory 2 (7.7 cm RMS pose drift)
+
+| Method | False obstacles ↓ | Missed obstacles ↓ | Reachable agreement ↑ |
+|---|---:|---:|---:|
+| `wf` — 5 cm (default) | 19.2% | 2.2% | 0.76 |
+| Open3D TSDF — 5 cm | 22.3% | 2.9% | 0.70 |
+| `wf` — 2 cm | 12.9% | 2.2% | 0.81 |
+| Open3D TSDF — 2 cm | 12.4% | 2.7% | 0.80 |
+| `rtabmap-export --mesh` | 23.5% | 1.3% | 0.75 |
+
+### Trajectory 3 (2.9 cm RMS pose drift)
+
+| Method | False obstacles ↓ | Missed obstacles ↓ | Reachable agreement ↑ |
+|---|---:|---:|---:|
+| `wf` — 5 cm (default) | 5.7% | 7.1% | 0.83 |
+| Open3D TSDF — 5 cm | 5.2% | 9.0% | 0.80 |
+| `wf` — 2 cm | 4.0% | 3.5% | 0.92 |
+| Open3D TSDF — 2 cm | 2.8% | 9.8% | 0.86 |
+| `rtabmap-export --mesh` | 4.6% | 5.1% | 0.93 |
+
+*5 cm and 2 cm refer to voxel sizes. The two obstacle error rates have different denominators.*
+
+- **Obstacles are where they should be.** With the default settings about 3% at most of the free poses more than 5 cm from
+  anything real are blocked; most errors are obstacles a few centimetres too thick.
+- **The floor is there and flat.** It lies about 1 cm or less from the real one (median), without holes. The other two tools mesh
+  only the floor that was seen; the benchmark gives them a perfect one.
+- **You can tell what was measured.** 94 to 99% of the area labelled `observed` lies within 5 cm of a real surface, or 83%
+  in the recording with the larger drift (8 cm). `inferred` marks what to distrust.
+- **Pose drift affects driving accuracy.** In Isaac Sim, 45% of 40 drives ended within 5 cm of their endpoint in the true
+  room geometry on trajectory 2 for all three tools (at 5 cm for `wf` and Open3D). On trajectory 3, the rates were 80% for
+  `wf`, 78% for Open3D and 98% for `rtabmap-export`. Thin parts such as plant leaves and lamp posts are partly lost at 5 cm
+  voxels.
+
+This is one synthetic room. On surface accuracy alone `wf` is on a par with Open3D's fusion, not ahead of it; the
+[full results](docs/benchmark.md) include the cases where others do better.
+
+On four real recordings of 175 to 259 MB, a scene takes one to one and a half minutes on a 28-thread desktop.
 
 ## Quick start
 
@@ -107,5 +141,5 @@ deviation at one metre. See the [command reference](docs/commands.md) for calibr
 |---|---|
 | Commands and options | [docs/commands.md](docs/commands.md) |
 | Reconstruction methods and references | [docs/how-it-works.md](docs/how-it-works.md) |
-| Accuracy benchmark | [docs/benchmark.md](docs/benchmark.md) |
+| Simulation benchmark | [docs/benchmark.md](docs/benchmark.md) |
 | Development, validation and releases | [docs/development.md](docs/development.md) |

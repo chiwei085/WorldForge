@@ -1,8 +1,9 @@
-"""Ground-truth benchmark on the ICL-NUIM living room; run.sh drives it.
+"""ICL-NUIM's living room as ground truth, and the geometric accuracy of a mesh of it; run.sh drives this.
 
-  prepare SEQ_DIR MODEL_OBJ OUT   poses.txt (one per second) and truth.ply, both in the model's frame, z up
-  tsdf    SEQ_DIR OUT MESH VOXEL  Open3D's TSDF fusion of the same frames, as a baseline
-  score   OUT NAME=MESH...        accuracy and completeness of each mesh, as JSON lines
+  prepare SEQ_DIR MODEL_OBJ OUT        poses.txt, truth.ply and objects.npy, in the model's frame, z up
+  tsdf    SEQ_DIR POSES VOXEL MESH     Open3D's TSDF fusion of the frames in POSES, as a baseline
+  tidy    MESH OUT [TRIANGLES]         without loose pieces, and simplified to a number of triangles
+  score   OUT NAME=MESH...             accuracy and completeness of each mesh, as JSON lines
 """
 import json
 import pathlib
@@ -16,9 +17,13 @@ RATE = 30  # Hz
 # ICL-NUIM's cameras are left-handed, y up (its negative fy). Mirroring y makes them the usual right-handed, y down.
 MIRROR = np.diag([1.0, -1, 1])
 Z_UP = np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]])  # the model has y up
-# First camera of trajectory 2 to the model, from the dataset's own evaluation tool (github.com/mp3guy/SurfReg).
-MODEL_FROM_START = np.array([[0.999822, 0.0034419, 0.0185526, -0.786316], [-0.00350915, 0.999987, 0.00359374, 1.28433],
-                             [0.01854, 0.00365819, -0.999821, 1.45583], [0, 0, 0, 1]])
+# First camera of each trajectory to the model, from the dataset's own evaluation tool (github.com/mp3guy/SurfReg).
+MODEL_FROM_START = {
+    "livingRoom2": [[0.999822, 0.0034419, 0.0185526, -0.786316], [-0.00350915, 0.999987, 0.00359374, 1.28433],
+                    [0.01854, 0.00365819, -0.999821, 1.45583], [0, 0, 0, 1]],
+    "livingRoom3": [[0.999778, -0.000715914, 0.0210893, -1.13311], [0.000583688, 0.99998, 0.0062754, 1.26825],
+                    [0.0210934, 0.0062617, -0.999758, 0.901866], [0, 0, 0, 1]],
+}
 
 
 def ears(points):
@@ -41,15 +46,19 @@ def ears(points):
 
 def load_obj(path):
     """Open3D's reader drops faces with more than three corners."""
-    vertices, faces = [], []
+    vertices, faces, objects, names = [], [], [], []
     for line in open(path):
         kind, *rest = line.split() or [""]
         if kind == "v":
             vertices.append([float(x) for x in rest[:3]])
         elif kind == "f":
             corner = [int(x.split("/")[0]) - 1 for x in rest]
-            faces += [[corner[i] for i in t] for t in ears(np.array([vertices[c] for c in corner]))]
-    return np.array(vertices), np.array(faces)
+            triangles = ears(np.array([vertices[c] for c in corner]))
+            faces += [[corner[i] for i in t] for t in triangles]
+            objects += [len(names) - 1] * len(triangles)
+        elif kind == "o":
+            names.append(rest[0])
+    return np.array(vertices), np.array(faces), np.array(names)[objects]
 
 
 def scene_of(vertices, faces):
@@ -88,16 +97,15 @@ def refine(model_from_world, frames, seq, scene):
 
 
 def prepare(seq, obj, out):
-    vertices, faces = load_obj(obj)
-    frames = []
-    for index, *t, qx, qy, qz, qw in np.loadtxt(next(pathlib.Path(seq).glob("*.gt.freiburg"))):
+    vertices, faces, objects = load_obj(obj)
+    frames, path = [], next(pathlib.Path(seq).glob("*.gt.freiburg"))
+    for index, *t, qx, qy, qz, qw in np.loadtxt(path):
         pose = np.eye(4)
         pose[:3, :3] = o3d.geometry.get_rotation_matrix_from_quaternion([qw, qx, qy, qz])
         pose[:3, 3] = t
         frames.append((int(index), pose))
-    start = MODEL_FROM_START @ np.linalg.inv(frames[0][1])
-    frames = frames[::RATE]  # RTAB-Map's default rate, one per second
-    model_from_world = refine(start, frames, seq, scene_of(vertices, faces))
+    start = MODEL_FROM_START[path.name.split(".")[0]] @ np.linalg.inv(frames[0][1])
+    model_from_world = refine(start, frames[::RATE], seq, scene_of(vertices, faces))
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "poses.txt", "w") as f:
@@ -107,18 +115,21 @@ def prepare(seq, obj, out):
             print(index, *(f"{x:.9g}" for x in m.ravel()), file=f)
     truth = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(vertices @ Z_UP.T), o3d.utility.Vector3iVector(faces))
     o3d.io.write_triangle_mesh(str(out / "truth.ply"), truth)
+    np.save(out / "objects.npy", objects)  # per triangle
 
 
 def load_poses(out):
-    return [(int(row[0]), row[1:].reshape(3, 4)) for row in np.loadtxt(pathlib.Path(out) / "poses.txt")]
+    """The frames that make the map: RTAB-Map's default rate, one per second."""
+    return [(int(row[0]), row[1:].reshape(3, 4)) for row in np.loadtxt(pathlib.Path(out) / "poses.txt")][::RATE]
 
 
-def tsdf(seq, out, mesh, voxel):
+def tsdf(seq, poses, voxel, mesh):
     voxel, trunc = float(voxel), 4.0  # voxels; nvblox's default
     core, far = o3d.core, 100.0
     grid = o3d.t.geometry.VoxelBlockGrid(("tsdf", "weight"), (core.float32, core.float32), ((1), (1)), voxel, 16, 10000)
     camera = core.Tensor([[FX, 0, CX], [0, FY, CY], [0, 0, 1]])
-    for frame, pose in load_poses(out):
+    for row in np.loadtxt(poses):
+        frame, pose = int(row[0]), row[1:].reshape(3, 4)
         depth = o3d.t.geometry.Image(core.Tensor(depth_of(seq, frame).astype(np.float32)))
         camera_from_world = core.Tensor(np.linalg.inv(np.vstack([pose, [0, 0, 0, 1]])))
         blocks = grid.compute_unique_block_coordinates(depth, camera, camera_from_world, 1.0, far, trunc)
@@ -127,30 +138,44 @@ def tsdf(seq, out, mesh, voxel):
     o3d.io.write_triangle_mesh(mesh, grid.extract_triangle_mesh(0).to_legacy())
 
 
+def tidy(mesh, out, triangles=0):
+    mesh = o3d.io.read_triangle_mesh(mesh)
+    piece, size, _ = mesh.cluster_connected_triangles()
+    mesh.remove_triangles_by_mask(np.asarray(size)[np.asarray(piece)] < 50)  # as Wanderland (arXiv 2511.20620)
+    mesh.remove_unreferenced_vertices()
+    if triangles:
+        mesh = mesh.simplify_quadric_decimation(int(triangles))
+    o3d.io.write_triangle_mesh(out, mesh)
+
+
 def load_mesh(spec):
-    """MESH.ply, or SCENE.usda:PRIM with an optional :SUBSET of its faces."""
-    path, *prim = spec.split(":")
-    if not prim:
+    """MESH.ply, or SCENE.usda:PRIM[+PRIM...] with an optional :SUBSET of the faces of a single prim."""
+    path, *prims = spec.split(":")
+    if not prims:
         mesh = o3d.io.read_triangle_mesh(path)
         return np.asarray(mesh.vertices), np.asarray(mesh.triangles)
     from pxr import Usd, UsdGeom
-    stage = Usd.Stage.Open(path)
-    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(prim[0]))
-    faces = np.array(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
-    if prim[1:]:
-        subset = UsdGeom.Subset(mesh.GetPrim().GetChild(prim[1]))
-        faces = faces[np.array(subset.GetIndicesAttr().Get())]
-    return np.array(mesh.GetPointsAttr().Get()), faces
+    stage, parts = Usd.Stage.Open(path), []
+    for prim in prims[0].split("+"):
+        mesh = UsdGeom.Mesh(stage.GetPrimAtPath(prim))
+        faces = np.array(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, mesh.GetFaceVertexCountsAttr().Get()[0])
+        if prims[1:]:
+            faces = faces[np.array(UsdGeom.Subset(mesh.GetPrim().GetChild(prims[1])).GetIndicesAttr().Get())]
+        fan = [faces[:, [0, i, i + 1]] for i in range(1, faces.shape[1] - 1)]
+        parts.append((np.array(mesh.GetPointsAttr().Get()), np.concatenate(fan)))
+    first = np.cumsum([0] + [len(p) for p, _ in parts])
+    return np.concatenate([p for p, _ in parts]), np.concatenate([f + n for (_, f), n in zip(parts, first)])
 
 
-def sample(vertices, faces):
+def sample(vertices, faces, per_m2=1e4, with_face=False):
     """One point per square centimetre, as in GO-Surf (arXiv 2206.14735)."""
     rng = np.random.default_rng(0)
     a, b, c = (vertices[faces[:, i]] for i in range(3))
     area = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
-    face = rng.choice(len(faces), int(area.sum() * 1e4), p=area / area.sum())
+    face = rng.choice(len(faces), int(area.sum() * per_m2), p=area / area.sum())
     u, v = np.sqrt(rng.random(len(face)))[:, None], rng.random(len(face))[:, None]
-    return (1 - u) * a[face] + u * (1 - v) * b[face] + u * v * c[face]
+    points = (1 - u) * a[face] + u * (1 - v) * b[face] + u * v * c[face]
+    return (points, face) if with_face else points
 
 
 def seen(points, scene, poses):
@@ -190,4 +215,4 @@ def score(out, *named):
 
 
 if __name__ == "__main__":
-    {"prepare": prepare, "tsdf": tsdf, "score": score}[sys.argv[1]](*sys.argv[2:])
+    {"prepare": prepare, "tsdf": tsdf, "tidy": tidy, "score": score}[sys.argv[1]](*sys.argv[2:])

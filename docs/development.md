@@ -32,7 +32,7 @@ Modules import only from layers above them in this table.
 | `tests/check.sh` | Before every commit; needs clang-format 18 and `pip install usd-core` | Formatting, unit tests, CLI checks, and OpenUSD validation of the writers' output on hand-built scenes. |
 | `WF_TEST_DB=/path/to/rtabmap.db tests/check.sh` | After changing the pipeline, to run it on a real map | All of the above, then DB inspection, reconstruction, USD inspection, preview, residual, comparison and OpenUSD validation. |
 | `<isaac-sim python> examples/isaac_sim.py scene.usda --image view.png` | After changing the colliders or the USD; needs Isaac Sim 5.1 and a GPU | PhysX must hold the collider's triangles, and a robot must drive over the floor until an obstacle stops it. Look at the picture too. |
-| `benchmark/run.sh <wf>` | After changing fusion or meshing; needs the prefix of `third_party/refbuild` and downloads 1 GB once | Scores the meshes against a room's true surface, beside RTAB-Map's and Open3D's. See [benchmark.md](benchmark.md). |
+| `benchmark/run.sh <wf>` | After changing fusion or meshing; needs the prefix of `third_party/refbuild`, downloads 2.3 GB once and takes about 10 minutes, or 25 with Isaac Sim | Compares where a robot fits and drives, and the surface, with the real room's, beside RTAB-Map's and Open3D's meshes. See [benchmark.md](benchmark.md). |
 
 ## CI and releases
 
