@@ -17,8 +17,8 @@ inline double edge(const Vec3& a, const Vec3& b, float x, float y) {
 }
 
 Raster rasterize(std::span<const Vec3> vertices, std::span<const std::array<int, 3>> triangles,
-                 const Pose& world_from_camera, const Intrinsics& k, bool weights = false, float near = .001f,
-                 bool cull = false) {
+                 const Pose& world_from_camera, const Intrinsics& k, bool weights = false, bool cull = false) {
+    constexpr float near = .001f;  // m
     const int W = k.width, H = k.height;
     if (W <= 0 || H <= 0 || !std::isfinite(k.fx) || !std::isfinite(k.fy) || !(k.fx > 0 && k.fy > 0))
         throw std::invalid_argument("invalid raster camera");

@@ -1,5 +1,6 @@
 import std;
 import worldforge.observation;
+import worldforge.source_config;
 #include "support.hpp"
 
 namespace {
@@ -67,11 +68,37 @@ void observation_sources() {
     }
     check(sampled == 80, "all cameras of each sampled node");
 }
+
+void source_config() {
+    const auto path = std::filesystem::temp_directory_path() / std::format("wf-sources-{}", std::random_device{}());
+    std::vector<wf::ObservationSource> sources(2);
+    std::vector<std::optional<wf::Pose>> known(2);
+    auto read = [&](std::string_view text) {
+        std::ofstream(path) << text;
+        try {
+            wf::configure_sources(path, sources, known);
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+        return true;
+    };
+    check(read("# rig\ncamera 1 0 1.02 0.002 inf  # unbounded\npose 1 0 -1 0 2.5  1 0 0 -1  0 0 1 0.2\n"),
+          "valid file");
+    const auto& c = sources[1].cameras.at(0);
+    check(c.scale == 1.02f && c.noise == .002f && std::isinf(*c.max_depth), "camera calibration");
+    check(!known[0] && known[1] && known[1]->translation() == wf::Vec3{2.5f, -1, .2f}, "pose of its recording only");
+    check(!read("pose 1 -1 0 0 0  0 1 0 0  0 0 1 0"), "a reflection is not a rigid pose");
+    check(!read("pose 1 2 0 0 0  0 1 0 0  0 0 1 0"), "nor is a scaling");
+    check(!read("camera 2 0 1 0.002 8"), "unknown recording");
+    check(!read("camera 0 0 1 0.002 8 9"), "trailing field");
+    std::filesystem::remove(path);
+}
 }
 
 int main(int argc, char** argv) {
     return run({{"backprojection", backprojection},
                 {"pose_transform", pose_transform},
-                {"observation_sources", observation_sources}},
+                {"observation_sources", observation_sources},
+                {"source_config", source_config}},
                argc, argv);
 }

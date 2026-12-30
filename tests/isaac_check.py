@@ -1,4 +1,4 @@
-"""Drop boxes on a WorldForge scene's floor in Isaac Sim: python tools/isaac_check.py scene.usda
+"""Drop boxes on a WorldForge scene's floor in Isaac Sim: python tests/isaac_check.py scene.usda
 
 Run with Isaac Sim's Python (pip isaacsim 5.x) and OMNI_KIT_ACCEPT_EULA=YES. Uses only the physics the
 USD carries: every box must come to rest on the floor plane.

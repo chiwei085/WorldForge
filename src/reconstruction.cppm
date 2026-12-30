@@ -22,17 +22,24 @@ struct Mesh {
 };
 
 // Unit normals, toward the free side; zero for degenerate triangles.
-std::vector<Vec3> face_normals(const Mesh& m) {
-    std::vector<Vec3> n(m.triangles.size());
+std::vector<Vec3> face_normals(std::span<const Vec3> vertices, std::span<const std::array<int, 3>> triangles) {
+    std::vector<Vec3> n(triangles.size());
     for (std::size_t i = 0; i < n.size(); ++i) {
-        const auto &a = m.vertices[m.triangles[i][0]], &b = m.vertices[m.triangles[i][1]],
-                   &c = m.vertices[m.triangles[i][2]];
-        const Vec3 u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-        const Vec3 x{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
-        const float len = std::hypot(x[0], x[1], x[2]);
+        const auto& a = vertices[triangles[i][0]];
+        const Vec3 x = cross(sub(vertices[triangles[i][1]], a), sub(vertices[triangles[i][2]], a));
+        const float len = norm(x);
         for (int k = 0; k < 3; ++k) n[i][k] = len > 0 ? x[k] / len : 0;
     }
     return n;
+}
+std::vector<Vec3> face_normals(const Mesh& m) { return face_normals(m.vertices, m.triangles); }
+
+std::vector<Vec3> face_centers(const Mesh& m) {
+    std::vector<Vec3> center(m.triangles.size());
+    for (std::size_t i = 0; i < center.size(); ++i)
+        for (int j : m.triangles[i])
+            for (int k = 0; k < 3; ++k) center[i][k] += m.vertices[j][k] / 3;
+    return center;
 }
 
 // Taubin (1995) smoothing: evens out voxel-scale steps; the negative pass keeps the volume.
@@ -67,11 +74,7 @@ void coarsen(std::vector<Vec3>& vertices, std::vector<std::array<int, 3>>& trian
     for (const auto& p : vertices) scale.push_back(f.precision_at(p));
     const float finest = f.params().voxel_size;
     const float max_span = f.size(EvidenceField::max_surface_level);
-    auto distance = [](const Vec3& a, const Vec3& b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
-    auto normal = [](const Vec3& a, const Vec3& b, const Vec3& c) {
-        const Vec3 u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-        return Vec3{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
-    };
+    auto normal = [](const Vec3& a, const Vec3& b, const Vec3& c) { return cross(sub(b, a), sub(c, a)); };
     // Area-weighted quadric error (Garland and Heckbert 1997) against the original incident planes.
     struct Quadric {
         std::array<double, 10> coefficients{};
@@ -101,7 +104,7 @@ void coarsen(std::vector<Vec3>& vertices, std::vector<std::array<int, 3>>& trian
     std::vector<Quadric> quadrics(vertices.size());
     for (const auto& t : triangles) {
         const auto n = normal(vertices[t[0]], vertices[t[1]], vertices[t[2]]);
-        const double area = std::hypot(n[0], n[1], n[2]);
+        const double area = norm(n);
         if (area > 0)
             for (int v : t) quadrics[v].plane(n, vertices[t[0]], area);
     }
@@ -136,7 +139,7 @@ void coarsen(std::vector<Vec3>& vertices, std::vector<std::array<int, 3>>& trian
                 const float h = std::min(scale[a], scale[b]);
                 const auto &p = vertices[a], &q = vertices[b];
                 const Vec3 mid{(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2};
-                const float movement = std::max(radius[a] + distance(p, mid), radius[b] + distance(q, mid));
+                const float movement = std::max(radius[a] + norm(sub(p, mid)), radius[b] + norm(sub(q, mid)));
                 if (movement > max_span / 2) continue;
                 const auto kind = labels ? (*labels)[incident(a).front()] : FaceKind::observed;
                 const float tolerance = kind == FaceKind::inferred ? std::max(h / 4, finest / 2) : h / 4;
@@ -174,8 +177,7 @@ void coarsen(std::vector<Vec3>& vertices, std::vector<std::array<int, 3>>& trian
                     const auto old = normal(vertices[t[0]], vertices[t[1]], vertices[t[2]]);
                     auto point = [&](int v) -> const Vec3& { return v == a || v == b ? mid : vertices[v]; };
                     const auto next = normal(point(t[0]), point(t[1]), point(t[2]));
-                    const float dot = old[0] * next[0] + old[1] * next[1] + old[2] * next[2];
-                    return dot > .1f * std::hypot(old[0], old[1], old[2]) * std::hypot(next[0], next[1], next[2]);
+                    return dot(old, next) > .1f * norm(old) * norm(next);
                 };
                 if (!std::ranges::all_of(incident(a), valid) || !std::ranges::all_of(incident(b), valid)) continue;
                 // Disjoint one-rings keep all accepted contractions valid until the faces are remapped.
@@ -221,12 +223,8 @@ struct Reconstruction {
     Mesh mesh;
     std::optional<float> floor;    // metres, to within half a voxel
     std::optional<float> ceiling;  // median ceiling seen (m); requires a floor
-    std::size_t free = 0;
-    std::size_t below_floor = 0;
-    std::size_t orphaned = 0;  // unreachable from any camera
     std::size_t gaps = 0;
     std::size_t completed = 0;  // unknown voxels completed as free
-    std::size_t uncapped = 0;   // open columns no seen ceiling connects to, left as observed
 };
 
 // Assumes one horizontal floor below every camera; ramps and multiple levels are unsupported.
@@ -319,9 +317,6 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
     Reconstruction r;
     const float s = f.params().voxel_size;
     if (floor) r.floor = (*floor + 1) * s;
-    for (auto [v, e] : f.samples())
-        if (f.state(e) == free) ++r.free, r.below_floor += under(v);
-    r.orphaned = r.free - r.below_floor - space.size();
 
     // Preserve camera positions as free seeds during morphological opening.
     if (p.close_gaps) {
@@ -381,10 +376,7 @@ Reconstruction reconstruct(const EvidenceField& f, std::span<const Vec3> cameras
         }
         for (auto [k, z] : column_top) {
             const auto it = ceiling.find(k);
-            if (it == ceiling.end()) {
-                ++r.uncapped;
-                continue;
-            }
+            if (it == ceiling.end()) continue;  // no seen ceiling connects: left as observed
             Voxel v = voxel_unkey(k);
             for (v[2] = z + 1; v[2] < it->second && f.state(v) == unknown; ++v[2])
                 space.insert(voxel_key(v)), ++r.completed;

@@ -169,6 +169,7 @@ class EvidenceField {
         if (!std::isfinite(p.voxel_size) || p.voxel_size <= 0 || !std::isfinite(p.depth_noise) || p.depth_noise < 0 ||
             !(p.max_depth > 0))
             throw std::invalid_argument("invalid evidence parameters");
+        for (int l = 0; l <= max_level; ++l) sizes_[l] = std::ldexp(p.voxel_size, l);
     }
 
     const EvidenceParams& params() const { return p_; }
@@ -182,7 +183,7 @@ class EvidenceField {
     static constexpr int max_level = 5;          // free-space octants up to 32 finest cells across
     static constexpr int max_surface_level = 3;  // surface scales within each spatial hierarchy
 
-    float size(int level = 0) const { return std::ldexp(p_.voxel_size, level); }
+    float size(int level = 0) const { return sizes_[level]; }
     float truncation(int level = 0) const { return std::numbers::sqrt3_v<float> * size(level); }
     float max_range(float noise) const {
         return std::min(p_.max_depth, std::sqrt(truncation(adaptive_ ? max_surface_level : 0) / noise));
@@ -385,10 +386,12 @@ class EvidenceField {
             const auto eye = v.world_from_camera.translation();
             const auto& k = v.intrinsics;
             const float n = noise(v);
+            std::array<float, max_level + 1> ranges;
+            for (int l = 0; l <= max_level; ++l) ranges[l] = std::min(max_range(v, l), std::sqrt(size(l) / 2 / n));
             for (auto& [key, c] : candidates) {
                 const auto p = camera_from_world * c.point;
                 const float s = size(c.level), half = s / 2;
-                const float far = std::min(max_range(v, c.level), std::sqrt(half / n));
+                const float far = ranges[c.level];
                 if (p[2] <= 0 || p[2] > far || measurement_level(v, p[2]) > c.level) continue;
                 const float u = k.fx * p[0] / p[2] + k.cx, w = k.fy * p[1] / p[2] + k.cy;
                 if (u <= -.5f || w <= -.5f || u >= v.depth.width - .5f || w >= v.depth.height - .5f) continue;
@@ -465,7 +468,6 @@ class EvidenceField {
             }
         return level <= max_surface_level ? level : 0;
     }
-    float resolution_at(const Vec3& p) const { return size(resolution_level_at(p)); }
     int precision_level_at(const Vec3& p) const {
         const auto loc = locate(voxel_of(p));
         if (loc.index != invalid && read_data(loc.index).e.interpolated) return 0;
@@ -492,10 +494,7 @@ class EvidenceField {
     std::optional<float> distance(const Voxel& v) const { return distance(evidence(v)); }
 
     std::size_t observed() const { return observed_; }
-    std::size_t allocated_nodes() const { return nodes_.size(); }
-    std::size_t storage_bytes() const { return nodes_.capacity() * sizeof(Node) + data_.capacity() * sizeof(Cell); }
     std::size_t supported_surfaces() const { return refined_.size(); }
-    std::size_t blocks() const { return roots_.size(); }
     int views() const { return view_; }
     bool adaptive() const { return adaptive_; }
 
@@ -1045,6 +1044,7 @@ class EvidenceField {
     }
 
     EvidenceParams p_;
+    std::array<float, max_level + 1> sizes_;
     boost::unordered_flat_map<std::uint64_t, std::uint32_t> roots_;
     std::vector<Node> nodes_;
     std::vector<Cell> data_;

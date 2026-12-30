@@ -175,6 +175,27 @@ void cached_field() {
           "cache preserves collision geometry exactly");
 }
 
+void cache_file() {
+    const auto path = std::filesystem::temp_directory_path() / std::format("wf-cache-{}", std::random_device{}());
+    auto s = fuse(mixed_views());
+    const auto params = s.field.params();
+    const auto observed = s.field.observed();
+    const wf::FusionCache cache(path, "key");
+    check(!cache.load(params), "no cache yet");
+    cache.save({std::move(s.field), s.cameras, "line\nline"});
+    const auto hit = cache.load(params);
+    check(hit && hit->metadata == "line\nline" && hit->cameras == s.cameras && hit->field.observed() == observed,
+          "metadata, cameras and evidence return");
+    check(!wf::FusionCache(path, "other").load(params), "another key misses");
+    std::fstream(path, std::ios::in | std::ios::out | std::ios::binary).seekp(100).put('!');
+    check(!cache.load(params), "a damaged cache is ignored");
+    std::ofstream(path) << "abc";
+    check(wf::digest(path) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 of a file");
+    check(wf::digest_text("abc") == "3305b5693152f4854c6f30163b5c22215d2003cc363b0d59c3b641a92451f375",
+          "the text digest that saved scenes carry");
+    std::filesystem::remove(path);
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -185,6 +206,7 @@ int main(int argc, char** argv) {
                 {"untrusted_far", untrusted_far},
                 {"texture_scale", texture_scale},
                 {"ray_compatibility", ray_compatibility},
-                {"cached_field", cached_field}},
+                {"cached_field", cached_field},
+                {"cache_file", cache_file}},
                argc, argv);
 }

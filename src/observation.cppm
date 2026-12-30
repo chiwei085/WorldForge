@@ -6,6 +6,13 @@ export namespace wf {
 
 using Vec3 = std::array<float, 3>;
 
+inline Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+inline float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+inline float norm(const Vec3& a) { return std::hypot(a[0], a[1], a[2]); }
+
 // Rigid transform [R|t], row-major 3x4. `a_from_b` maps points in frame b into frame a.
 struct Pose {
     std::array<float, 12> m{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -53,8 +60,6 @@ struct Image {
 struct View {
     int node_id = 0;
     int camera = 0;  // index within the node's rig
-    double stamp = 0;
-    Pose world_from_body;
     Pose world_from_camera;
     Intrinsics intrinsics;      // shared by color and depth (same resolution)
     Image<std::uint8_t> color;  // BGR (3 ch) or gray (1 ch); may be empty
@@ -108,7 +113,6 @@ struct ObservationSource {
     std::generator<View> views(std::size_t source) const {
         for (View&& v : read()) {
             v.source = source;
-            v.world_from_body = world_from_source * v.world_from_body;
             v.world_from_camera = world_from_source * v.world_from_camera;
             const auto c = cameras.find(v.camera);
             (c == cameras.end() ? calibration : c->second).apply(v);

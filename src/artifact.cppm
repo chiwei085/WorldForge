@@ -11,6 +11,7 @@ import std;
 import worldforge.observation;
 import worldforge.reconstruction;
 import worldforge.collision;
+import worldforge.io;
 
 export namespace wf {
 
@@ -28,21 +29,11 @@ Artifact read_artifact(const std::filesystem::path& path) {
     constexpr const char* script =
 #include "usd_reader.inc"
         ;
-    auto tmp = (std::filesystem::temp_directory_path() / "wf-usd-XXXXXX").string();
-    const int fd = mkstemp(tmp.data());
-    if (fd < 0) throw std::runtime_error("cannot create USD transport file");
-    close(fd);
-    struct Cleanup {
-        std::string path;
-        ~Cleanup() {
-            std::error_code ec;
-            std::filesystem::remove(path, ec);
-        }
-    } cleanup{tmp};
+    const TempFile tmp((std::filesystem::temp_directory_path() / "wf-usd").string());
     const auto filename = std::filesystem::absolute(path).string();
     const char* python = std::getenv("WF_PYTHON");
     if (!python) python = "python3";
-    const char* args[] = {python, "-c", script, filename.c_str(), tmp.c_str(), nullptr};
+    const char* args[] = {python, "-c", script, filename.c_str(), tmp.path.c_str(), nullptr};
     pid_t child;
     if (posix_spawnp(&child, python, nullptr, nullptr, const_cast<char* const*>(args), environ))
         throw std::runtime_error("cannot start Python OpenUSD reader");
@@ -51,8 +42,8 @@ Artifact read_artifact(const std::filesystem::path& path) {
         if (errno != EINTR) throw std::runtime_error("cannot wait for OpenUSD reader");
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status)) throw std::runtime_error("OpenUSD could not read " + filename);
-    std::ifstream in(tmp, std::ios::binary);
-    auto remaining = std::filesystem::file_size(tmp);
+    std::ifstream in(tmp.path, std::ios::binary);
+    auto remaining = std::filesystem::file_size(tmp.path);
     auto read = [&](void* data, std::size_t bytes) {
         if (bytes > remaining || !in.read(static_cast<char*>(data), bytes))
             throw std::runtime_error("invalid USD transport");

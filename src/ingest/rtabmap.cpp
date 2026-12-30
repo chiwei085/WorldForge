@@ -106,7 +106,6 @@ std::generator<View> RtabmapDb::camera_views() const {
             View v;
             v.node_id = id;
             v.camera = i;
-            v.world_from_body = to_pose(node_pose);
             v.world_from_camera = to_pose(node_pose * cam.localTransform());
             v.intrinsics = {float(cam.fx()), float(cam.fy()),  float(cam.cx()),
                             float(cam.cy()), cam.imageWidth(), cam.imageHeight()};
@@ -137,8 +136,6 @@ std::generator<View> RtabmapDb::views() const {
             View v;
             v.node_id = id;
             v.camera = i;
-            v.stamp = data.stamp();
-            v.world_from_body = to_pose(node_pose);
             v.world_from_camera = to_pose(node_pose * cam.localTransform());
             auto slice = [&](const cv::Mat& m) { return m(cv::Rect(i * m.cols / n, 0, m.cols / n, m.rows)); };
             if (!rgb.empty()) v.color = to_image<std::uint8_t>(slice(rgb));

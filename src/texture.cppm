@@ -11,9 +11,7 @@ struct Texture {
     Image<std::uint8_t> atlas;                            // BGR
     std::vector<std::array<std::array<float, 2>, 3>> uv;  // per triangle corner; origin bottom-left
     std::vector<int> source;                              // per triangle: best view index; -1 if none
-    std::size_t flat = 0;    // observed triangles filled from centre samples instead of projected texture
-    std::size_t filled = 0;  // inferred triangles coloured from their neighbours
-    std::vector<std::array<float, 3>> gain;  // per view, BGR: colour correction applied
+    std::vector<std::array<float, 3>> gain;               // per view, BGR: colour correction applied
 };
 
 struct TextureParams {
@@ -21,22 +19,13 @@ struct TextureParams {
     int blend = 4;   // maximum views blended per triangle
 };
 
-namespace detail {
-inline Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-inline float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-}
-
 // `f` must be the field used to reconstruct `m`; its band and range determine visibility tolerance.
 // `views` is called twice and must yield the same views in the same order.
 Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::generator<View>()>& views,
                 const TextureParams& p = {}) {
-    using namespace detail;
     const std::size_t n = m.triangles.size();
     const std::vector<Vec3> normal = face_normals(m);
-    std::vector<Vec3> center(n);
-    for (std::size_t i = 0; i < n; ++i)
-        for (int j : m.triangles[i])
-            for (int k = 0; k < 3; ++k) center[i][k] += m.vertices[j][k] / 3;
+    const std::vector<Vec3> center = face_centers(m);
     auto observed = [&](std::size_t i) { return m.kind[i] == FaceKind::observed; };
     std::vector<int> levels(n);
     std::vector<float> diameter(n);
@@ -211,10 +200,8 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
                     tile_px(i, x, y)[c] = std::uint8_t(std::lround(std::clamp(bgr[c], 0.f, 255.f)));
     };
     for (std::size_t i = 0; i < n; ++i)
-        if (picks[i].empty() && spot[i][3] > 0) {
-            ++t.flat;
+        if (picks[i].empty() && spot[i][3] > 0)
             fill(i, {spot[i][0] / spot[i][3], spot[i][1] / spot[i][3], spot[i][2] / spot[i][3]});
-        }
 
     // Release tile accumulators after their last view to limit memory use.
     std::vector<std::vector<std::size_t>> by_view(nviews);
@@ -307,7 +294,6 @@ Texture texture(const Mesh& m, const EvidenceField& f, const std::function<std::
                         for (int ch = 0; ch < 4; ++ch) c[ch] += ch < 3 ? mean[k][ch] : 1;
             for (int ch = 0; ch < 3; ++ch) mean[i][ch] = c[ch] / c[3];
             fill(i, mean[i]);
-            ++t.filled;
         }
     return t;
 }

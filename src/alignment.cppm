@@ -7,6 +7,7 @@ export module worldforge.alignment;
 
 import std;
 import worldforge.observation;
+import worldforge.evidence;
 
 export namespace wf {
 
@@ -21,7 +22,7 @@ Landmarks landmarks(std::generator<View> views, float resolution = .05f) {
     auto sift = cv::SIFT::create(220);
     for (const View& v : views) {
         if (v.color.empty() || v.depth.empty()) continue;
-        const float far = std::sqrt(resolution / v.depth_noise.value_or(.002f));
+        const float far = std::sqrt(resolution / v.depth_noise.value_or(EvidenceParams{}.depth_noise));
         const cv::Mat img(v.color.height, v.color.width, v.color.channels == 3 ? CV_8UC3 : CV_8UC1,
                           const_cast<std::uint8_t*>(v.color.pixels.data()));
         cv::Mat gray = img, descriptors;
@@ -66,7 +67,7 @@ Alignment fit_planar(std::span<const std::pair<Vec3, Vec3>> pairs, float toleran
     };
     auto near = [&](const Pose& t, const std::pair<Vec3, Vec3>& m) {
         const Vec3 p = t * m.first;
-        const float e = std::hypot(p[0] - m.second[0], p[1] - m.second[1], p[2] - m.second[2]);
+        const float e = norm(sub(p, m.second));
         return e < tolerance ? std::optional{e} : std::nullopt;
     };
     auto score = [&](const Pose& t) {
@@ -135,7 +136,7 @@ Alignment fit_planar(std::span<const std::pair<Vec3, Vec3>> pairs, float toleran
         for (auto p : {best.centre, Vec3{best.centre[0] + best.extent, best.centre[1], best.centre[2]},
                        Vec3{best.centre[0], best.centre[1] + best.extent, best.centre[2]}}) {
             const auto a = best.to_from * p, b = h.to_from * p;
-            if (std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 2 * tolerance) {
+            if (norm(sub(a, b)) > 2 * tolerance) {
                 // Two fits to mostly the same observations are one consensus, even with map drift.
                 const auto shared = std::ranges::count_if(
                     pairs, [&](const auto& m) { return near(best.to_from, m) && near(h.to_from, m); });
@@ -164,7 +165,7 @@ Alignment align(const Landmarks& from, const Landmarks& to, float tolerance = .1
         // Repeated images of the same feature are not competing spatial matches.
         const auto other = std::ranges::find_if(m | std::views::drop(1), [&](const auto& match) {
             const auto& p = to.points[match.trainIdx];
-            return std::hypot(p[0] - b[0], p[1] - b[1], p[2] - b[2]) > tolerance;
+            return norm(sub(p, b)) > tolerance;
         });
         if (other == m.end() || m[0].distance >= .8f * other->distance) continue;
         ranked.emplace_back(m[0].distance / other->distance, a, b);
@@ -211,7 +212,7 @@ std::expected<std::vector<Pose>, std::string> place_sources(std::vector<std::opt
         for (auto offset : {Vec3{}, Vec3{a.extent, 0, 0}, Vec3{0, a.extent, 0}}) {
             for (int k = 0; k < 3; ++k) offset[k] += a.centre[k];
             const auto p = predicted * offset, q = a.to_from * offset;
-            if (std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 2 * tolerance)
+            if (norm(sub(p, q)) > 2 * tolerance)
                 return std::unexpected(
                     std::format("inconsistent alignment between recordings {} and {}", m.from, m.to));
         }

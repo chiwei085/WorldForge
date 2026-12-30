@@ -15,6 +15,14 @@ constexpr std::tuple<FaceKind, const char*> kinds[] = {{FaceKind::observed, "obs
 void write_image(const std::filesystem::path& path, const Image<std::uint8_t>& img);
 Image<std::uint8_t> read_image(const std::filesystem::path& path);
 
+// Creates an empty file at `prefix` plus a random suffix; removed on destruction unless renamed away.
+struct TempFile {
+    std::string path;
+    explicit TempFile(const std::string& prefix);
+    TempFile(const TempFile&) = delete;
+    ~TempFile();
+};
+
 // Coordinates as in the map: metres, z up.
 void write_obj(const std::filesystem::path& obj, const Mesh& m, const Texture& t) {
     auto mtl = obj, png = obj;

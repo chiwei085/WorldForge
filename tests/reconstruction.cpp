@@ -71,7 +71,6 @@ std::vector<std::size_t> wall_centre(const wf::Mesh& m) {
 void orphaned_space() {
     const auto r = walls();
     check(!r.mesh.triangles.empty() && r.mesh.triangles.size() == r.mesh.kind.size(), "mesh has labelled triangles");
-    check(r.orphaned > 0 && r.orphaned < r.free, "free space away from the viewpoints is orphaned");
     check(std::ranges::all_of(r.mesh.vertices, [](auto& p) { return p[0] < 5; }), "orphaned space yields no geometry");
 }
 
@@ -155,7 +154,6 @@ void shiny_floor() {
     const std::array<wf::Vec3, 1> cam{{{.05f, .05f, 1.05f}}};
     const auto r = wf::reconstruct(f, cam, {.close_gaps = false});
     check(r.floor && std::abs(*r.floor) < 1e-4f, "floor found to within half a voxel");
-    check(r.below_floor > 0, "reflected free space is counted");
     check(std::ranges::all_of(r.mesh.vertices, [](auto& p) { return p[2] >= 0; }), "nothing is built below the floor");
     int hole = 0, hole_observed = 0;  // faces over the punched-through column
     for (std::size_t i = 0; i < r.mesh.triangles.size(); ++i) {

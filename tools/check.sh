@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-clang-format --dry-run -Werror $(git ls-files --cached --others --exclude-standard 'src/*.cpp' 'src/*.cppm' 'tests/*.cpp' 'tests/*.hpp' 'src/*.hpp')
+clang-format --dry-run -Werror $(git ls-files --cached --others --exclude-standard 'src/*.cpp' 'src/*.cppm' 'tests/*.cpp' 'tests/*.hpp')
 if [ -n "${WF_TEST_REPORT:-}" ]; then
     status=0
     mcpp test --message-format json > "$WF_TEST_REPORT" || status=$?
@@ -43,18 +43,17 @@ if [ -n "$usd" ]; then
     WF_IO_OUT="$out/writers" mcpp test writers -- usd
     python3 tests/usd_check.py "$out/writers/scene.usda"
     python3 tests/usd_check.py "$out/writers/no_ground.usda"
-    python3 tests/cli.py "$wf" "$out/writers"
-else
-    python3 tests/cli.py "$wf"
 fi
+python3 tests/cli.py "$wf" ${usd:+"$out/writers"}
 
 [ -n "${WF_TEST_DB:-}" ] || { echo "WF_TEST_DB not set: map checks skipped"; exit 0; }
 "$wf" inspect "$WF_TEST_DB"
 "$wf" reconstruct "$WF_TEST_DB" "$out/scene.usda"
-if [ -n "$usd" ]; then
-    "$wf" inspect "$out/scene.usda"
-    "$wf" preview "$out/scene.usda" "$out/preview" --width 320
-    "$wf" residual "$out/scene.usda"
-    "$wf" compare "$out/scene.usda" "$out/scene.usda" --views "$out/preview/views.json" --width 320
-fi
-[ -z "$usd" ] || python3 tests/usd_check.py "$out/scene.usda"
+[ -n "$usd" ] || exit 0
+"$wf" residual "$out/scene.usda" & residual=$!
+python3 tests/usd_check.py "$out/scene.usda" & valid=$!
+"$wf" inspect "$out/scene.usda"
+"$wf" preview "$out/scene.usda" "$out/preview" --width 320
+"$wf" compare "$out/scene.usda" "$out/scene.usda" --views "$out/preview/views.json" --width 320
+wait "$residual"
+wait "$valid"

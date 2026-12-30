@@ -1,5 +1,3 @@
 third_party/**
 target/**
 .mcpp/**
-tools/**/target/**
-tools/**/.mcpp/**

@@ -53,12 +53,38 @@ void near_plane_clipping() {
         }
 }
 
+// Two triangles sharing an edge, and a third on that same edge.
+void mesh_statistics() {
+    const std::vector<wf::Vec3> points{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 5}};
+    const std::vector<std::array<int, 3>> faces{{0, 1, 2}, {1, 3, 2}, {1, 2, 4}};
+    const auto two = wf::inspect(points, std::span(faces).first(2));
+    check(two.area == 1 && two.boundary_edges == 4 && two.nonmanifold_edges == 0, "a square has four open edges");
+    const auto all = wf::inspect(points, faces);
+    check(all.nonmanifold_edges == 1 && all.nonmanifold_examples.size() == 1, "three faces on one edge");
+    const auto high = wf::inspect(points, faces, {}, std::array{0.f, 0.f, 4.f, 1.f, 1.f, 5.f});
+    check(high.triangles == 1 && high.vertices == 3 && high.lo[2] == 0, "a region selects triangles, not bounds");
+}
+
+void depth_difference() {
+    const wf::TriMesh a{{{-9, -9, 2}, {9, -9, 2}, {0, 9, 2}}, {{0, 1, 2}}};
+    auto b = a;
+    for (auto& p : b.vertices) p[2] = 2.5f;
+    const auto v = wf::look_at({0, 0, 0}, {0, 0, 1}, 16, 16);
+    const auto d = wf::depth_delta(a, b, v, .1f);
+    check(d.common == 256 && d.within == 0 && near(float(d.mean), .5f, 1e-5f), "parallel planes 0.5 m apart");
+    check(d.image.at(8, 8, 2) == 255 && d.image.at(8, 8, 1) == 0, "beyond tolerance is red");
+    const auto missing = wf::depth_delta(a, wf::TriMesh{}, v, .1f);
+    check(missing.only_a == 256 && missing.common == 0, "a surface in one scene only");
+}
+
 }
 
 int main(int argc, char** argv) {
     return run({{"wall_where_seen", wall_where_seen},
                 {"short_reading", short_reading},
                 {"valid_measurements", valid_measurements},
-                {"near_plane_clipping", near_plane_clipping}},
+                {"near_plane_clipping", near_plane_clipping},
+                {"mesh_statistics", mesh_statistics},
+                {"depth_difference", depth_difference}},
                argc, argv);
 }

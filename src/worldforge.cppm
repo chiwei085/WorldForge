@@ -10,3 +10,7 @@ export import worldforge.residual;
 export import worldforge.io;
 export import worldforge.artifact;
 export import worldforge.raster;
+export import worldforge.inspection;
+export import worldforge.preview;
+export import worldforge.fusion_cache;
+export import worldforge.source_config;
