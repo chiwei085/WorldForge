@@ -6,7 +6,23 @@ namespace wf::usd {
 
 namespace {
 
-constexpr std::string_view scalars[] = {"bool", "int", "half", "float", "double", "string", "token", "asset"};
+// "float3" and so on for a scene description type such as "point3f"; empty for one `wf` never reads.
+std::string plain_type(std::string_view name) {
+    constexpr std::string_view plain[] = {"bool",  "int",   "half",  "float", "double",   "string",   "token",
+                                          "asset", "quath", "quatf", "quatd", "matrix2d", "matrix3d", "matrix4d"};
+    if (std::ranges::contains(plain, name)) return std::string(name);
+    if (name == "frame4d") return "matrix4d";
+    for (std::string_view base : {"int", "half", "float", "double"})
+        if (name.size() == base.size() + 1 && name.starts_with(base) && name.back() >= '2' && name.back() <= '4')
+            return std::string(name);
+    constexpr std::pair<std::string_view, std::string_view> letters[] = {
+        {"h", "half"}, {"f", "float"}, {"d", "double"}};
+    for (std::string_view role : {"point3", "normal3", "vector3", "color3", "color4", "texCoord2", "texCoord3"})
+        for (const auto& [letter, base] : letters)
+            if (name.size() == role.size() + 1 && name.starts_with(role) && name.ends_with(letter))
+                return std::string(base) + role.back();
+    return {};
+}
 
 // The text form of a layer: https://openusd.org/release/spec_usda.html. Accepts some files that OpenUSD rejects.
 class Text {
@@ -234,7 +250,7 @@ class Text {
         if (peek('N') || peek('A')) {
             const auto from = at_;
             const auto word = name();
-            if (word == "None") return Value{blocked, {}};
+            if (word == "None") return Value{"", Blocked{}};
             if (word == "AnimationBlock") return {};
             at_ = from;
         }
@@ -299,7 +315,7 @@ class Text {
             return {};
         }
         const auto word = name();
-        if (word == "None") return {blocked, {}};
+        if (word == "None") return {"", Blocked{}};
         if (word == "true" || word == "false") return {"bool", std::vector{int(word == "true")}};
         return {"token", std::vector{word}};
     }
@@ -368,8 +384,7 @@ class Text {
         else if (key == "inherits" || key == "specializes") {
             ListOp<std::string> classes;
             list_op(classes, op, [&] { return path(at); });
-            prim.has_classes |= !(classes.items.empty() && classes.added.empty() && classes.prepended.empty() &&
-                                  classes.appended.empty());
+            prim.has_classes |= classes.adds();
         } else if (key == "variantSets")
             list_op(prim.variant_sets, op, [&] { return string(); });
         else if (key == "variants") {
@@ -461,30 +476,11 @@ class Text {
 
 }
 
-std::string plain_type(std::string_view name) {
-    if (std::ranges::contains(scalars, name)) return std::string(name);
-    constexpr std::pair<std::string_view, std::string_view> letters[] = {
-        {"h", "half"}, {"f", "float"}, {"d", "double"}};
-    if (name == "quath" || name == "quatf" || name == "quatd") return std::string(name);
-    if (name == "matrix2d" || name == "matrix3d" || name == "matrix4d") return std::string(name);
-    if (name == "frame4d") return "matrix4d";
-    for (std::string_view base : {"int", "half", "float", "double"})
-        if (name.size() == base.size() + 1 && name.starts_with(base) && name.back() >= '2' && name.back() <= '4')
-            return std::string(name);
-    for (std::string_view role : {"point3", "normal3", "vector3", "color3", "color4", "texCoord2", "texCoord3"})
-        for (const auto& [letter, base] : letters)
-            if (name.size() == role.size() + 1 && name.starts_with(role) && name.ends_with(letter))
-                return std::string(base) + role.back();
-    return {};
-}
-
 int components(std::string_view type) {
     if (type.starts_with("matrix")) return (type[6] - '0') * (type[6] - '0');
     if (type.starts_with("quat")) return 4;
     return type.back() >= '2' && type.back() <= '4' ? type.back() - '0' : 1;
 }
-
-Layer parse_text(std::string_view text) { return Text(text).parse(); }
 
 Layer read_layer(const std::filesystem::path& file) {
     std::string bytes;
@@ -499,7 +495,7 @@ Layer read_layer(const std::filesystem::path& file) {
         });
     }
     try {
-        auto layer = bytes.starts_with("PXR-USDC") ? parse_crate(bytes) : parse_text(bytes);
+        auto layer = bytes.starts_with("PXR-USDC") ? parse_crate(bytes) : Text(bytes).parse();
         layer.file = file;
         return layer;
     } catch (const std::exception& e) {

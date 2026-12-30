@@ -232,7 +232,7 @@ class Pkg:
         w(f'    licenses = {{"see upstream"}}, repo = "{url}", type = "package",')
         w('    xpm = { linux = { ["%s"] = { url = { GLOBAL = "%s" }, sha256 = "%s" } } },' % (ver, url, sha))
         w('    mcpp = {')
-        w(f'        language = "c++23", import_std = false, c_standard = "c11",')
+        w('        language = "c++23", import_std = false, c_standard = "c11",')
         licenses = ['*/{LICENSE,COPYING,COPYRIGHT,NOTICE}*'] + self.cfg.get('license_files', [])
         w('        license_files = { ' + ', '.join(lua_str(f) for f in licenses) + ' },')
         w('        include_dirs = {')

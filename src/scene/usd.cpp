@@ -7,20 +7,21 @@ namespace wf {
 
 namespace {
 
-using usd::Prim, usd::Stage;
+using usd::first, usd::lookup, usd::Prim, usd::Stage;
 
 void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);
 }
 
-// Empty when the property has no default value, a blocked one or one of another type, as in OpenUSD.
+// Empty when the property has no default value, a blocked one or one of another type, as in OpenUSD. The stage owns it.
 template <class T>
-std::vector<T> get(const Prim& prim, const std::string& property, std::string_view type) {
+std::span<const T> get(const Prim& prim, const std::string& property, std::string_view type) {
     const auto* value = prim.value(property).first;
     if (!value) return {};
-    require(value->type != usd::array_edit, "array edits are unsupported: " + prim.path + '.' + property);
+    require(!std::holds_alternative<usd::ArrayEdit>(value->data),
+            "array edits are unsupported: " + prim.path + '.' + property);
     const auto* data = value->type == type ? std::get_if<std::vector<T>>(&value->data) : nullptr;
-    return data ? *data : std::vector<T>();
+    return data ? std::span(*data) : std::span<const T>();
 }
 std::string token(const Prim& prim, const std::string& property, const std::string& fallback = "") {
     if (!prim.value(property).first) return fallback;
@@ -28,22 +29,18 @@ std::string token(const Prim& prim, const std::string& property, const std::stri
     return value.empty() ? "" : value.front();
 }
 std::string text(const usd::Value* metadata, const std::string& fallback = "") {
-    const auto* s = metadata ? std::get_if<std::vector<std::string>>(&metadata->data) : nullptr;
-    return s && !s->empty() ? s->front() : fallback;
+    const auto* s = first<std::string>(metadata);
+    return s ? *s : fallback;
 }
 double number(const usd::Value* metadata, double fallback) {
-    if (!metadata) return fallback;
-    if (const auto* d = std::get_if<std::vector<double>>(&metadata->data); d && !d->empty()) return d->front();
-    if (const auto* i = std::get_if<std::vector<int>>(&metadata->data); i && !i->empty()) return i->front();
+    if (const auto* d = first<double>(metadata)) return *d;
+    if (const auto* i = first<int>(metadata)) return *i;
     return fallback;
 }
-const usd::Value* find(const std::map<std::string, usd::Value>& metadata, const std::string& key) {
-    const auto found = metadata.find(key);
-    return found == metadata.end() ? nullptr : &found->second;
-}
 
-template <class To, class From>
-std::vector<To> copy(const std::vector<From>& from) {
+template <class To>
+std::vector<To> copy(const auto& from) {
+    using From = std::ranges::range_value_t<decltype(from)>;
     static_assert(sizeof(To) % sizeof(From) == 0 && std::is_trivially_copyable_v<To>);
     std::vector<To> to(from.size() * sizeof(From) / sizeof(To));
     std::memcpy(to.data(), from.data(), to.size() * sizeof(To));
@@ -120,7 +117,7 @@ Matrix transform(const std::string& op, const usd::Value& value, bool inverse) {
     Matrix out;
     if (name == "transform") {
         if (value.type != "matrix4d") return out;
-        out.m = std::bit_cast<decltype(out.m)>(*reinterpret_cast<const std::array<double, 16>*>(v.data()));
+        out.m = copy<decltype(out.m)>(v).front();
         return inverse ? out.inverse() : out;
     }
     if (name == "orient") {
@@ -167,7 +164,7 @@ Matrix world_from(const Stage& stage, const std::string& path) {
     auto order = get<std::string>(prim, "xformOpOrder", "token[]");
     const auto reset = std::ranges::find_last(order, "!resetXformStack!");
     const bool resets = !reset.empty();
-    if (resets) order.erase(order.begin(), reset.begin() + 1);
+    if (resets) order = {reset.begin() + 1, order.end()};
     constexpr std::string_view inverted = "!invert!", prefix = "xformOp:";
     for (std::size_t i = order.size(); i-- > 0;) {
         const auto& op = order[i];
@@ -187,8 +184,8 @@ Matrix world_from(const Stage& stage, const std::string& path) {
 
 struct Polygons {
     Prim prim;
-    std::vector<Vec3> points;  // in the stage's frame
-    std::vector<int> indices;
+    std::vector<Vec3> points;      // in the stage's frame
+    std::span<const int> indices;  // the stage's
 };
 Polygons polygons(const Stage& stage, const std::string& name, int corners) {
     Polygons out{stage.find("/World/" + name), {}, {}};
@@ -216,7 +213,6 @@ Polygons polygons(const Stage& stage, const std::string& name, int corners) {
 }
 
 std::vector<FaceKind> evidence(const Stage& stage, const Prim& mesh, std::size_t faces) {
-    const auto family = token(mesh, "subsetFamily:evidence:familyType", "unrestricted");
     std::vector<std::optional<FaceKind>> kind(faces);
     for (const auto& name : mesh.children()) {
         const auto subset = stage.find(mesh.path + '/' + name);
@@ -234,6 +230,7 @@ std::vector<FaceKind> evidence(const Stage& stage, const Prim& mesh, std::size_t
         }
     }
     require(faces && std::ranges::all_of(kind, [](const auto& k) { return k.has_value(); }), "missing evidence labels");
+    const auto family = token(mesh, "subsetFamily:evidence:familyType", "unrestricted");
     require(family == "partition" || family == "nonOverlapping" || family == "unrestricted", "invalid evidence family");
     std::vector<FaceKind> out;
     for (const auto& k : kind) out.push_back(*k);
@@ -306,9 +303,9 @@ std::string albedo(const Stage& stage, const Prim& mesh) {
 
 // A primvar's elements, with any indices applied.
 std::vector<float> flattened(const Prim& prim, const std::string& primvar, std::string_view type) {
-    auto values = get<float>(prim, primvar, type);
-    if (const auto* indices = prim.value(primvar + ":indices").first; !indices || indices->type == usd::blocked)
-        return values;
+    const auto values = get<float>(prim, primvar, type);
+    const auto* indices = prim.value(primvar + ":indices").first;
+    if (!indices || std::holds_alternative<usd::Blocked>(indices->data)) return {values.begin(), values.end()};
     const std::size_t size =
         usd::components(type.substr(0, type.size() - 2)) * number(prim.metadata(primvar, "elementSize"), 1);
     std::vector<float> out;
@@ -326,7 +323,7 @@ SavedScene read_usd(const std::filesystem::path& path) {
     require(std::filesystem::is_regular_file(path), "no such file: " + path.string());
     const Stage stage(path);
     const auto& metadata = stage.root().metadata;
-    require(text(find(metadata, "upAxis")) == "Z" && number(find(metadata, "metersPerUnit"), .01) == 1,
+    require(text(lookup(metadata, "upAxis")) == "Z" && number(lookup(metadata, "metersPerUnit"), .01) == 1,
             "expected a WorldForge USD stage in metres with Z up");
     SavedScene out;
     auto& s = out.scene;
@@ -360,9 +357,9 @@ SavedScene read_usd(const std::filesystem::path& path) {
         for (int i : ground.indices) s.ground.push_back(ground.points[i]);
     }
 
-    if (const auto* custom = find(metadata, "customLayerData"))
+    if (const auto* custom = lookup(metadata, "customLayerData"))
         if (const auto* data = std::get_if<std::map<std::string, usd::Value>>(&custom->data))
-            if (const auto* provenance = find(*data, "worldforge")) {
+            if (const auto* provenance = lookup(*data, "worldforge")) {
                 require(provenance->type == "string", "invalid WorldForge provenance");
                 s.provenance = text(provenance);
             }

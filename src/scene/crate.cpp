@@ -11,14 +11,13 @@ namespace {
 
 [[noreturn]] void corrupt() { throw std::runtime_error("corrupt binary file"); }
 
-using Compressed = std::string_view;
-
-// LZ4 blocks behind a count byte; 0 for a single block without a size.
-void unpack(Compressed in, char* out, std::size_t size) {
+// LZ4 blocks behind a count byte; 0 for a single block without a size. Returns the size written, `size` at most.
+std::size_t unpack(std::string_view in, char* out, std::size_t size) {
     if (in.empty()) corrupt();
     int chunks = in[0];
     in.remove_prefix(1);
     const bool sized = chunks != 0;
+    const char* const begin = out;
     for (chunks = std::max(chunks, 1); chunks > 0; --chunks) {
         std::int32_t n = std::int32_t(in.size());
         if (sized) {
@@ -33,7 +32,7 @@ void unpack(Compressed in, char* out, std::size_t size) {
         out += got;
         size -= got;
     }
-    if (size) corrupt();
+    return out - begin;
 }
 
 struct Cursor {
@@ -72,7 +71,9 @@ struct Cursor {
         if (!n) return out;
         const std::size_t codes = (n + 3) / 4;
         std::string plain(4 + codes + 4 * n, '\0');
-        plain.resize(unpack_some(in, plain));
+        // One LZ4 block holds up to 400 million integers.
+        if (in.empty() || in[0] != 0) corrupt();
+        plain.resize(unpack(in, plain.data(), plain.size()));
         Cursor values{plain};
         const auto common = values.read<std::int32_t>();
         const auto code = values.take(codes);
@@ -96,25 +97,15 @@ struct Cursor {
         }
         return out;
     }
-
-   private:
-    // Encoded integers fit one LZ4 block unless there are more than 400 million.
-    static std::size_t unpack_some(Compressed in, std::string& out) {
-        if (in.empty() || in[0] != 0) corrupt();
-        const int got = LZ4_decompress_safe(in.data() + 1, out.data(), int(in.size() - 1),
-                                            int(std::min<std::size_t>(out.size(), LZ4_MAX_INPUT_SIZE)));
-        if (got < 0) corrupt();
-        return got;
-    }
 };
 
 // The value types `wf` reads, by their number in a file.
 constexpr std::pair<int, std::string_view> types[] = {
-    {1, "bool"},     {3, "int"},     {7, "half"},        {8, "float"},     {9, "double"},    {10, "string"},
-    {11, "token"},   {12, "asset"},  {13, "matrix2d"},   {14, "matrix3d"}, {15, "matrix4d"}, {16, "quatd"},
-    {17, "quatf"},   {18, "quath"},  {19, "double2"},    {20, "float2"},   {21, "half2"},    {22, "int2"},
-    {23, "double3"}, {24, "float3"}, {25, "half3"},      {26, "int3"},     {27, "double4"},  {28, "float4"},
-    {29, "half4"},   {30, "int4"},   {31, "dictionary"}, {51, blocked}};
+    {1, "bool"},     {3, "int"},     {7, "half"},       {8, "float"},     {9, "double"},    {10, "string"},
+    {11, "token"},   {12, "asset"},  {13, "matrix2d"},  {14, "matrix3d"}, {15, "matrix4d"}, {16, "quatd"},
+    {17, "quatf"},   {18, "quath"},  {19, "double2"},   {20, "float2"},   {21, "half2"},    {22, "int2"},
+    {23, "double3"}, {24, "float3"}, {25, "half3"},     {26, "int3"},     {27, "double4"},  {28, "float4"},
+    {29, "half4"},   {30, "int4"},   {31, "dictionary"}};
 
 struct Rep {
     std::uint64_t bits;
@@ -155,7 +146,7 @@ class Crate {
         const auto packed = in.take(in.read<std::uint64_t>());
         if (size / 256 > packed.size()) corrupt();
         std::string text(size, '\0');
-        unpack(packed, text.data(), size);
+        if (unpack(packed, text.data(), size) != size) corrupt();
         for (std::size_t at = 0; tokens_.size() < tokens; at += tokens_.back().size() + 1) {
             if (at >= size) corrupt();
             tokens_.emplace_back(text.c_str() + at);
@@ -168,7 +159,8 @@ class Crate {
         const auto fields = in.count(in.read<std::uint64_t>(), 1024);
         const auto names = in.packed<std::uint32_t>(fields);
         std::vector<Rep> reps(fields);
-        unpack(in.take(in.read<std::uint64_t>()), reinterpret_cast<char*>(reps.data()), fields * sizeof(Rep));
+        const auto bytes = fields * sizeof(Rep);
+        if (unpack(in.take(in.read<std::uint64_t>()), reinterpret_cast<char*>(reps.data()), bytes) != bytes) corrupt();
 
         in = section("FIELDSETS");
         const auto field_sets = in.packed<std::uint32_t>(in.read<std::uint64_t>());
@@ -260,25 +252,25 @@ class Crate {
     Cursor at(Rep rep) const { return {bytes_, rep.payload()}; }
 
     Value value(Rep rep, int depth = 0) const {
-        if (rep.edit()) return {array_edit, {}};
+        constexpr int block = 51;
+        if (rep.edit()) return {"", ArrayEdit{}};
+        if (rep.type() == block) return {"", Blocked{}};
         const auto known = std::ranges::find(types, rep.type(), [](const auto& t) { return t.first; });
         if (known == std::end(types)) return {};
         const auto type = known->second;
-        if (type == blocked) return {blocked, {}};
         if (type == "dictionary") {
             auto in = at(rep);
             return {"dictionary", rep.inlined() ? std::map<std::string, Value>() : dictionary(in, depth)};
         }
         Value out{std::string(type) + (rep.array() ? "[]" : ""), {}};
         const int size = components(type);
-        const bool halves = type.starts_with("half") || type == "quath";
         if (type == "string" || type == "token" || type == "asset")
             out.data = rep.array() ? texts(rep, type == "token")
                                    : std::vector{type == "string" ? string(rep.payload()) : token(rep.payload())};
         else if (type == "bool") {
             const auto b = rep.array() ? numbers<std::uint8_t>(rep, 1) : std::vector{std::uint8_t(rep.payload())};
             out.data = std::vector<int>(b.begin(), b.end());
-        } else if (halves) {
+        } else if (type.starts_with("half") || type == "quath") {
             const auto h = !rep.array() && size == 1
                                ? std::vector{std::bit_cast<_Float16>(std::uint16_t(rep.payload()))}
                                : numbers<_Float16>(rep, size);
@@ -398,7 +390,7 @@ class Crate {
             if (rep.type() != animation_block) p.value = value(rep);
         } else if (name == "targetPaths" || name == "connectionPaths")
             p.targets = paths(rep);
-        else if (name == "interpolation" || name == "elementSize" || name == "bindMaterialAs")
+        else
             p.metadata[name] = value(rep);
     }
     void prim_field(Layer& layer, PrimSpec& prim, const std::string& name, Rep rep) const {
@@ -416,10 +408,9 @@ class Crate {
                 prim.payload.items = {arc(in, false)};
             } else
                 prim.payload = list_op<Arc>(rep, [&](Cursor& in) { return arc(in, false); });
-        } else if (name == "inheritPaths" || name == "specializes") {
-            const auto op = paths(rep);
-            prim.has_classes |= !(op.items.empty() && op.added.empty() && op.prepended.empty() && op.appended.empty());
-        } else if (name == "variantSetNames")
+        } else if (name == "inheritPaths" || name == "specializes")
+            prim.has_classes |= paths(rep).adds();
+        else if (name == "variantSetNames")
             prim.variant_sets = list_op<std::string>(rep, [&](Cursor& in) { return string(in.read<std::uint32_t>()); });
         else if (name == "variantSelection") {
             auto in = at(rep);

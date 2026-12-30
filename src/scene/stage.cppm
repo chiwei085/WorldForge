@@ -5,10 +5,6 @@ export import worldforge.layer;
 
 export namespace wf::usd {
 
-struct LayerStack {
-    std::vector<std::shared_ptr<const Layer>> layers;  // strongest first
-};
-
 // How a reference renames the paths of what it brings in.
 struct Renaming {
     std::string from, to;
@@ -45,8 +41,7 @@ struct Prim {
 class Stage {
    public:
     explicit Stage(const std::filesystem::path& file);
-    ~Stage();
-    const PrimSpec& root() const { return stack_->layers.front()->root; }
+    const PrimSpec& root() const { return stack_->front()->root; }
     // Invalid if there is none or a parent is inactive.
     Prim find(const std::string& path) const;
     // The file an asset path in `layer` names; empty if there is none.
@@ -54,15 +49,18 @@ class Stage {
 
    private:
     struct Node;
-    const LayerStack* open(const std::string& file) const;
+    using LayerStack = std::vector<const Layer*>;  // strongest first
+    const LayerStack& open(const std::string& file) const;
+    // As resolve(), but where the file should have been if there is none, for the warning.
+    std::string locate(const std::string& asset, const Layer& layer) const;
     void add(LayerStack& to, const std::string& file, std::vector<std::string>& above) const;
-    Node build(const LayerStack& stack, const std::string& path, bool variants, int depth) const;
+    Node build(const LayerStack& stack, const std::string& path, int depth) const;
     void add_arcs(Node& node, int depth) const;
     void add_variants(Node& root, int depth) const;
 
     std::filesystem::path directory_;
-    mutable std::map<std::string, std::unique_ptr<LayerStack>> stacks_;  // by the file of the strongest layer
-    mutable std::map<std::string, std::shared_ptr<const Layer>> layers_;
+    mutable std::map<std::string, LayerStack> stacks_;  // by the file of the strongest layer
+    mutable std::map<std::string, std::unique_ptr<const Layer>> layers_;
     const LayerStack* stack_ = nullptr;
 };
 

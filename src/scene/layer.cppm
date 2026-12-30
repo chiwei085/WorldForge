@@ -4,21 +4,40 @@ import std;
 
 export namespace wf::usd {
 
+struct Blocked {};    // explicitly no value
+struct ArrayEdit {};  // changes to a weaker array, which are not read
+
 struct Value {
-    // The element type without its role (point3f is float3), with [] for arrays. Empty: a type `wf` never reads.
+    // The element type without its role (point3f is float3), with [] for arrays. Empty: none, or one `wf` never reads.
     std::string type;
     // Flat components; quaternions real part first, halves widened, bools as int.
     std::variant<std::monostate, std::vector<int>, std::vector<float>, std::vector<double>, std::vector<std::string>,
-                 std::map<std::string, Value>>
+                 std::map<std::string, Value>, Blocked, ArrayEdit>
         data;
 };
-constexpr const char *blocked = "None", *array_edit = "array edit";  // special values of Value::type
+
+// The first component; null if there is no value, or one stored as another type.
+template <class T>
+const T* first(const Value* value) {
+    const auto* data = value ? std::get_if<std::vector<T>>(&value->data) : nullptr;
+    return data && !data->empty() ? &data->front() : nullptr;
+}
+// Null if there is none.
+template <class T>
+const T* lookup(const std::map<std::string, T>& map, const std::string& key) {
+    const auto found = map.find(key);
+    return found == map.end() ? nullptr : &found->second;
+}
 
 template <class T>
 struct ListOp {
     bool is_explicit = false;
     std::vector<T> items, deleted, added, prepended, appended;
 
+    void each_list(auto&& f) {
+        for (auto* list : {&items, &deleted, &added, &prepended, &appended}) f(*list);
+    }
+    bool adds() const { return !(items.empty() && added.empty() && prepended.empty() && appended.empty()); }
     void apply(std::vector<T>& to) const {
         if (is_explicit) {
             to = items;
@@ -71,12 +90,11 @@ struct Layer {
 // Reads .usda text and .usdc binary by content. Throws for anything else, or a malformed file.
 Layer read_layer(const std::filesystem::path& file);
 
-// "float3" and so on for a scene description type such as "point3f"; empty for one `wf` never reads.
-std::string plain_type(std::string_view name);
 // Components of one element of a plain type.
 int components(std::string_view type);
 
-Layer parse_text(std::string_view text);
-Layer parse_crate(std::string_view bytes);
+}
 
+namespace wf::usd {
+Layer parse_crate(std::string_view bytes);
 }
