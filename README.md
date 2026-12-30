@@ -143,3 +143,4 @@ deviation at one metre. See the [command reference](docs/commands.md) for calibr
 | Reconstruction methods and references | [docs/how-it-works.md](docs/how-it-works.md) |
 | Simulation benchmark | [docs/benchmark.md](docs/benchmark.md) |
 | Development, validation and releases | [docs/development.md](docs/development.md) |
+| Changes between versions | [CHANGELOG.md](CHANGELOG.md) |

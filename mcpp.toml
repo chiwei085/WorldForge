@@ -1,6 +1,6 @@
 [package]
 name        = "worldforge"
-version     = "0.1.0"
+version     = "0.2.0"
 description = "Observation-aware SLAM-to-Simulation Compiler"
 # third_party/licenses: for the packages of mcpp's own indices, which name no license files.
 license_files = ["LICENSE", "third_party/licenses/**"]
