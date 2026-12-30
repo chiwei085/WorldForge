@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: third_party/refbuild/build.sh [pkg...]; defaults to all packages in dependency order.
+# pcl and flann are for the whole RTAB-Map that benchmark/ measures; WorldForge's own recipes take neither.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -18,10 +19,8 @@ declare -A URL=(
   [opencv]=https://github.com/opencv/opencv/archive/refs/tags/5.0.0.tar.gz
   [pcl]=https://github.com/PointCloudLibrary/pcl/archive/refs/tags/pcl-1.15.1.tar.gz
   [rtabmap]=https://github.com/introlab/rtabmap/archive/refs/tags/0.24.2.tar.gz
-  [onetbb]=https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v2023.3.0.tar.gz
-  [openusd]=https://github.com/PixarAnimationStudios/OpenUSD/archive/refs/tags/v26.11.1.tar.gz
 )
-ORDER=(zlib lz4 eigen boost flann opencv pcl rtabmap onetbb openusd)
+ORDER=(zlib lz4 eigen boost flann opencv pcl rtabmap)
 
 # Boost libs = top-level boost/<x> includes of the PCL modules we build + rtabmap corelib/utilite.
 BOOST_LIBS="iostreams;filesystem;serialization;system;graph;algorithm;random;fusion;property_tree;asio;signals2;dynamic_bitset;math;interprocess;format;circular_buffer;bimap;sort;ptr_container;tokenizer;foreach;lexical_cast;crc;pool;optional;mpl;preprocessor;smart_ptr;numeric_conversion;utility;range;array;concept_check;core;predef;assert;config"
@@ -78,13 +77,6 @@ build() {
            -DBUILD_visualization=OFF -DBUILD_tracking=OFF -DBUILD_recognition=OFF -DBUILD_keypoints=OFF \
            -DBUILD_stereo=OFF -DBUILD_people=OFF -DBUILD_outofcore=OFF -DBUILD_simulation=OFF ;;
   rtabmap) cm rtabmap . -DCMAKE_CXX_STANDARD=17 -DBUILD_APP=OFF -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DWITH_QT=OFF -DWITH_OPENMP=OFF ;;
-  onetbb) cm onetbb . -DTBB_TEST=OFF -DTBB_STRICT=OFF -DTBBMALLOC_BUILD=OFF ;;
-  # Monolithic, so that no library looks for its plugin as a shared object. Its own plugin variable, because
-  # an Isaac Sim shell points PXR_PLUGINPATH_NAME at another OpenUSD.
-  openusd) cm openusd . -DPXR_BUILD_MONOLITHIC=ON -DPXR_OVERRIDE_PLUGINPATH_NAME=WF_USD_PLUGINPATH -DPXR_ENABLE_PYTHON_SUPPORT=OFF -DPXR_ENABLE_GL_SUPPORT=OFF \
-           -DPXR_BUILD_IMAGING=OFF -DPXR_BUILD_USD_IMAGING=OFF -DPXR_BUILD_USDVIEW=OFF -DPXR_BUILD_EXEC=OFF \
-           -DPXR_BUILD_USD_TOOLS=OFF -DPXR_BUILD_USD_VALIDATION=OFF \
-           -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF ;;
   *) echo "unknown package $1" >&2; return 1 ;;
   esac
 }

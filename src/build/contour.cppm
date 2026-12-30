@@ -1,6 +1,5 @@
 module;
 #include <boost/unordered/unordered_flat_map.hpp>
-#include <pcl/surface/marching_cubes.h>
 
 export module worldforge.contour;
 
@@ -8,13 +7,14 @@ import std;
 import worldforge.geometry;
 import worldforge.mesh;
 import worldforge.evidence;
+import worldforge.marching_cubes;
 
 export namespace wf {
 
 // Marching Cubes over the finest lattice; cubes span voxel centres.
 class Contour {
    public:
-    // Corner order must match pcl::MarchingCubes tables.
+    // Corner order must match the marching_cubes table.
     static Voxel corner(const Voxel& c, int i) {
         return {c[0] + ((i & 1) ^ (i >> 1 & 1)), c[1] + (i >> 2 & 1), c[2] + (i >> 1 & 1)};
     }
@@ -36,10 +36,10 @@ class Contour {
             const Voxel c = voxel_unkey(k);
             const int index = inside(c);
             if (index == 0 || index == 255) continue;
-            for (int i = 0; pcl::triTable[index][i] != -1; i += 3) {
+            for (int i = 0; marching_cubes[index][i] != -1; i += 3) {
                 std::array<int, 3> t;
                 for (int j = 0; j < 3; ++j) {
-                    const auto& e = edge[pcl::triTable[index][i + j]];
+                    const auto& e = edge[marching_cubes[index][i + j]];
                     const Voxel a = corner(c, e[0]), b = corner(c, e[1]);
                     const auto [it, fresh] =
                         at.try_emplace(voxel_key({a[0] + b[0], a[1] + b[1], a[2] + b[2]}), int(m.vertices.size()));

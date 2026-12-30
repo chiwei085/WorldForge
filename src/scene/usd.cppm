@@ -159,7 +159,7 @@ def Xform "World"
                png.filename().string());
 }
 
-// OpenUSD composes the real stage (including layers, transforms and texture paths).
+// As the composed stage describes it, edits in other layers included.
 struct SavedScene {
     Scene scene;
     std::filesystem::path texture;

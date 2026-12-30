@@ -41,41 +41,17 @@ version = "2.7.2"
 source  = "index+wf3p@2.7.2"
 hash    = "fnv1a:53b5eeec428ff5e2"
 
-[package."wf3p.flann"]
-namespace = "wf3p"
-version = "1.9.2"
-source  = "index+wf3p@1.9.2"
-hash    = "fnv1a:d2674edf5af36b88"
-
-[package."wf3p.onetbb"]
-namespace = "wf3p"
-version = "2023.3.0"
-source  = "index+wf3p@2023.3.0"
-hash    = "fnv1a:11dae868b39e346b"
-
 [package."wf3p.opencv"]
 namespace = "wf3p"
 version = "5.0.0"
 source  = "index+wf3p@5.0.0"
 hash    = "fnv1a:1884d839084e115b"
 
-[package."wf3p.openusd+p074e7f531f0c"]
-namespace = "wf3p"
-version = "26.11.1"
-source  = "index+wf3p@26.11.1"
-hash    = "fnv1a:fa0c1a125e454fa4"
-variant = "074e7f531f0cec2b2578ec249d40c4420a528848e0642ec3c1b9fae9357217c7"
-patches = ["third_party/refbuild/patches/openusd/0001-color-include-algorithm.patch#sha256:7f321dfc582723d8b09e92e42a670ff14e0b3051b2c4e14903db138db7604487", "third_party/refbuild/patches/openusd/0002-complete-types-for-cxx20.patch#sha256:a9b06c366127944208ee902ee542e6a3148f0513853a9fedbb1d303999e108fa"]
-
-[package."wf3p.pcl"]
-namespace = "wf3p"
-version = "1.15.1"
-source  = "index+wf3p@1.15.1"
-hash    = "fnv1a:e2e3038adae2c5a4"
-
-[package."wf3p.rtabmap"]
+[package."wf3p.rtabmap+p8e5647a6c458"]
 namespace = "wf3p"
 version = "0.24.2"
 source  = "index+wf3p@0.24.2"
-hash    = "fnv1a:2d92af1ccec85026"
+hash    = "fnv1a:8fdb9578b466de9f"
+variant = "8e5647a6c458558d39d017a5440455fcaf9b8f83d26a28bae2ca159997dfbcc1"
+patches = ["third_party/refbuild/patches/rtabmap/0001-dbdriver-no-pcl.patch#sha256:bc1b5c5fa2934c5353995b6dd6071800c4df6ceb202d51b0e983111ca68165dc"]
 

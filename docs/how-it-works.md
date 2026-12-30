@@ -125,7 +125,7 @@ and the resolution histogram in USD provenance, available through `wf inspect sc
 
 A USD carries the resolved source calibration, source-to-world poses, input fingerprints, reconstruction settings,
 representative camera poses and a uniform visual-face precision primvar. `inspect`, `preview`, `residual` and
-`compare` share an OpenUSD-backed scene reader. The CPU rasterizer clips triangles at the near plane and uses
+`compare` share a scene reader that composes layers as OpenUSD does. The CPU rasterizer clips triangles at the near plane and uses
 perspective-correct interpolation, so saved-scene residuals and preview depth use the same projection convention.
 Residual compares actual exported geometry against calibrated observations, using the face precision as the local
 resolution estimate. Comparisons sample common camera rays and report coverage and depth differences.

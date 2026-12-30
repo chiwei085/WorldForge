@@ -13,29 +13,21 @@ NS = 'wf3p'
 
 PKGS = {
     'boost':   {'version': '1.92.0', 'deps': {}},
-    'flann':   {'version': '1.9.2',  'deps': {'compat.lz4': '1.10.0'}, 'only_targets': ['flann_cpp_s']},
     # extra_include_dirs: public dirs CMake only exposes via install (no own TU uses them)
     'opencv':  {'version': '5.0.0',  'deps': {'compat.zlib': '1.3.2', 'compat.eigen': '5.0.1'},
                 'extra_include_dirs': ['*/include'],
                 'license_files': ['*/3rdparty/libjpeg-turbo/LICENSE.md', '*/3rdparty/libpng/LICENSE']},
-    'pcl':     {'version': '1.15.1', 'deps': {f'{NS}.boost': '1.92.0', f'{NS}.flann': '1.9.2', 'compat.eigen': '5.0.1'}},
     # Prefix bundled LZ4 symbols to avoid collisions with compat.lz4.
-    'rtabmap': {'version': '0.24.2', 'deps': {f'{NS}.opencv': '5.0.0', f'{NS}.pcl': '1.15.1', 'compat.zlib': '1.3.2'},
-                'private_symbols': ['corelib/src/rtflann/ext/lz4.c', 'corelib/src/rtflann/ext/lz4hc.c']},
-    'onetbb':  {'version': '2023.3.0', 'deps': {}, 'only_targets': ['tbb']},
-    # The libraries that open a stage and read its meshes and materials.
-    # copied_headers: CMake copies the source tree's headers here, each behind a #line.
-    # deploy: files the library reads at run time, looked for in usd/ beside the program. Their paths hold no glob:
-    # below a glob's directory the whole path would be kept.
-    'openusd': {'version': '26.11.1', 'deps': {f'{NS}.onetbb': '2023.3.0'}, 'copied_headers': 'include',
-                'c_standard': 'gnu11',  # nanocolor.c calls strdup
-                'only_targets': ['arch', 'tf', 'gf', 'js', 'trace', 'work', 'plug', 'vt', 'ts', 'pegtl', 'ar', 'kind',
-                                 'sdf', 'pcp', 'sdr', 'usd', 'usdGeom', 'usdShade'],
-                'deploy': [('build', 'usd_plugInfo.json', 'usd', 'plugInfo.json')] +
-                          [('build', f'pxr/usd/{x}/plugInfo.json', f'usd/{x}/resources', None)
-                           for x in ('ar', 'sdf', 'sdr', 'usd', 'usdGeom', 'usdShade')] +
-                          [('src', f'OpenUSD-26.11.1/pxr/usd/{x}/generatedSchema.usda', f'usd/{x}/resources', None)
-                           for x in ('usd', 'usdGeom', 'usdShade')]},
+    # only_sources: what DBDriver links to. With the patch none of it includes PCL, which the rest of RTAB-Map needs.
+    'rtabmap': {'version': '0.24.2', 'deps': {f'{NS}.boost': '1.92.0', f'{NS}.opencv': '5.0.0', 'compat.eigen': '5.0.1', 'compat.zlib': '1.3.2'},
+                'private_symbols': ['corelib/src/rtflann/ext/lz4.c', 'corelib/src/rtflann/ext/lz4hc.c'],
+                'only_sources': [f'corelib/src/{x}' for x in (
+                    'CameraModel.cpp', 'Compression.cpp', 'DBDriver.cpp', 'DBDriverSqlite3.cpp', 'FlannIndex.cpp',
+                    'LaserScan.cpp', 'Link.cpp', 'Parameters.cpp', 'SensorData.cpp', 'Signature.cpp', 'Statistics.cpp',
+                    'StereoCameraModel.cpp', 'Transform.cpp', 'VWDictionary.cpp', 'VisualWord.cpp',
+                    'nanoflann/NanoFlannIndex.cpp', 'rtflann/ext/lz4.c', 'rtflann/ext/lz4hc.c', 'rvl_codec.cpp',
+                    'sqlite3/sqlite3.c')] + [f'utilite/src/{x}.cpp' for x in (
+                    'UConversion', 'UDirectory', 'UEventsManager', 'UFile', 'ULogger', 'UThread', 'UTimer')]},
 }
 CXX_EXT = ('.cpp', '.cc', '.cxx')
 DROP_EXACT = {'-c', '-MD', '-MMD', '-w', '--no-default-config', '-nostdlibinc', '-nostdinc++'}
@@ -92,13 +84,6 @@ class Pkg:
 
     def add_generated(self, abs_path):
         key = self.map_path(abs_path)
-        copied = self.cfg.get('copied_headers')
-        if copied and abs_path.startswith(f'{self.bld}/{copied}/'):
-            original = os.path.join(self.src, os.path.relpath(abs_path, f'{self.bld}/{copied}'))
-            if os.path.isfile(original):
-                if open(abs_path).read().split('\n', 1)[1] != open(original).read():
-                    raise SystemExit(f'{self.name}: {abs_path} is not a copy of {original}')
-                return None
         if key and key.startswith('mcpp_generated/') and key not in self.gen:
             self.gen[key] = self.rewrite(open(abs_path, encoding='utf-8', errors='strict').read())
         return key
@@ -139,9 +124,10 @@ class Pkg:
         exe = set(re.findall(r'_EXECUTABLE_LINKER__(\S+?)_(?:Release|Debug|RelWithDebInfo|MinSizeRel)\b',
                              open(os.path.join(self.bld, 'build.ninja')).read()))
         db = [e for e in db if self.cmake_target(e) not in exe]
-        only = self.cfg.get('only_targets')
+        only = self.cfg.get('only_sources')
         if only:
-            db = [e for e in db if self.cmake_target(e) in only]
+            db = [e for e in db if os.path.relpath(e['file'], self.src) in only]
+            assert len(db) == len(only), f'{self.name}: only_sources not all found'
         tus = [self.parse(e) + (e.get('output', ''),) for e in db]
         counts = collections.Counter(t[0] for t in tus)
 
@@ -153,8 +139,6 @@ class Pkg:
         for d in self.cfg.get('extra_include_dirs', []):
             if d not in self.include_dirs:
                 self.include_dirs.append(d)
-        if self.cfg.get('copied_headers') and '*' not in self.include_dirs:
-            self.include_dirs.append('*')
         if self.name == 'boost':  # header-only libs (mpl, fusion, ...) compile nothing but consumers need them
             for d, subdirs, _ in sorted(os.walk(os.path.join(self.src, 'libs'))):
                 if os.path.basename(d) == 'include' and 'boost' in subdirs and self.map_path(d) not in self.include_dirs:
@@ -248,7 +232,7 @@ class Pkg:
         w(f'    licenses = {{"see upstream"}}, repo = "{url}", type = "package",')
         w('    xpm = { linux = { ["%s"] = { url = { GLOBAL = "%s" }, sha256 = "%s" } } },' % (ver, url, sha))
         w('    mcpp = {')
-        w(f'        language = "c++23", import_std = false, c_standard = "{self.cfg.get("c_standard", "c11")}",')
+        w(f'        language = "c++23", import_std = false, c_standard = "c11",')
         licenses = ['*/{LICENSE,COPYING,COPYRIGHT,NOTICE}*'] + self.cfg.get('license_files', [])
         w('        license_files = { ' + ', '.join(lua_str(f) for f in licenses) + ' },')
         w('        include_dirs = {')
@@ -275,13 +259,6 @@ class Pkg:
         for path, *_ in sorted(units):
             w(f'            {lua_str(path)},')
         w('        },')
-        if self.cfg.get('deploy'):
-            w('        runtime = { deploy = {')
-            for root, path, to, rename in self.cfg['deploy']:
-                src = self.add_generated(os.path.join(self.bld, path)) if root == 'build' else path
-                name = f', name = {lua_str(rename)}' if rename else ''
-                w(f'            {{ from = {lua_str(src)}, to = {lua_str(to)}{name} }},')
-            w('        } },')
         if self.gen:
             w('        generated_files = {')
             for k in sorted(self.gen):

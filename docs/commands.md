@@ -20,7 +20,9 @@ describe the measurements; the resolution determines what geometry can be repres
 
 ## Inspecting, previewing and comparing
 
-USD commands read the composed stage with the OpenUSD built into `wf`, so edits made in other layers count. Rendering
+USD commands read the composed stage, so edits made in other layers count. They take `.usda`, `.usdc` and `.usd` files
+and follow sublayers, references, payloads and variants; inherits, specializes, relocates and `.usdz` packages are
+rejected, to be flattened with an OpenUSD tool first. Rendering
 and geometry analysis are headless and use the CPU; neither Isaac Sim nor Python is required. The reader supports
 WorldForge's mesh, evidence and material schema, including composed transforms.
 
