@@ -67,11 +67,15 @@ identity. Output is in metres in the placed recordings' z-up common frame.
    Inferred faces take the nearest colour and use one interior color texel with a border.
 4. **Collision** (`src/build/collision.cppm`), after Wanderland (arXiv 2511.20620): `/World/Collision` is
    Marching Cubes over the truncated signed distance field, as nvblox and voxblox mesh depth-camera
-   maps, with connected pieces of fewer than 50 triangles dropped unless repeated surface evidence supports them.
+   maps, with connected pieces of fewer than 50 triangles dropped unless they stand on the floor and rise above
+   its noise. Noisy views agree by chance often enough that loose specks would otherwise stop a robot in mid-floor; the
+   price is that small parts seen without what holds them, such as leaves, are lost.
    Misaligned views see one floor at several heights a few centimetres apart, which would leave steps for wheels.
    Following Dzitsiuk et al. (ICRA 2017, eq. 8), distances near the floor that agree with the floor's height to
    within the truncation (√3 voxels, 8.7 cm at the default 5 cm) are replaced by the distance to it. The floor
-   is horizontal, at the height that most of the surface near it lies within half a voxel of.
+   is horizontal, at the height that most of the surface near it lies within half a voxel of. It is the lowest large
+   horizontal surface below the cameras, not the largest, which may be a table or a sofa: the lowest peak of open surface
+   per layer with at least half as much as the highest. Reflections below a floor spread thinly over many layers.
    The same resolution-aware edge contractions are applied to the collider. `/World/Ground` is the same floor
    under the whole mesh, since the surface is open where the floor was not seen.
 

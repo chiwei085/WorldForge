@@ -145,6 +145,17 @@ void floor_histogram() {
     const auto f =
         fuse({camera({.05f, .05f, 1.05f}, down, 1.03f, 1), camera({1.05f, .05f, 1.05f}, down, .93f, 1)}).field;
     check(wf::floor_layer(f, cam) == -1, "equal floor counts choose the lower layer");
+    std::vector views{camera({0, 0, 1.05f}, down, 1.03f)};
+    for (int i = 0; i < 6; ++i) views.push_back(camera({3.05f + i, 0, 1.05f}, down, .5f));
+    const auto tables = fuse(views).field;
+    const auto open = [&](int z) {
+        return std::ranges::count_if(tables.cells(), [&](const auto& c) {
+            const auto& [v, e] = c;
+            return v[2] == z && tables.state(e) == wf::Occupancy::occupied;
+        });
+    };
+    check(open(5) > open(-1), std::format("setup: more table than floor is seen ({} > {})", open(5), open(-1)));
+    check(wf::floor_layer(tables, cam) == -1, "tables larger than the floor are not the floor");
     check(!wf::floor_layer(f, {}), "no cameras means no floor");
     const std::array<wf::Vec3, 2> low{{{0, 0, 1.05f}, {1, 0, -.5f}}};
     check(!wf::floor_layer(f, low), "surfaces above the lowest camera are not floor");

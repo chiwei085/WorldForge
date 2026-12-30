@@ -756,7 +756,10 @@ class EvidenceField : public SensorModel, private Octree {
 };
 
 // Assumes one horizontal floor below every camera; ramps and multiple levels are unsupported.
-// Returns the occupied layer with the most free voxels directly above it, or nullopt if none exists.
+// Returns the lowest peak in open surface (occupied, free above) per layer that has at least half as much as the
+// highest, or nullopt without any. The highest may be a table's or a sofa's; reflections below a floor spread thinly
+// over many layers.
+// shortcut: half is a peak's usual width, not derived; weigh the views if less floor than that is seen.
 std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> cameras) {
     if (cameras.empty()) return std::nullopt;
     const int lo = f.voxel_of(*std::ranges::min_element(cameras, {}, [](const Vec3& c) { return c[2]; }))[2];
@@ -765,7 +768,10 @@ std::optional<int> floor_layer(const EvidenceField& f, std::span<const Vec3> cam
         if (v[2] < lo && f.state(e) == Occupancy::occupied && f.state(Voxel{v[0], v[1], v[2] + 1}) == Occupancy::free)
             ++layers[v[2]];
     if (layers.empty()) return std::nullopt;
-    return std::ranges::max_element(layers, {}, [](const auto& l) { return l.second; })->first;
+    const auto most = std::ranges::max(layers | std::views::values);
+    auto peak = std::ranges::find_if(layers, [&](const auto& l) { return 2 * l.second >= most; });
+    for (auto next = std::next(peak); next != layers.end() && next->second > peak->second; ++next) peak = next;
+    return peak->first;
 }
 
 }
