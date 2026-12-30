@@ -2,6 +2,8 @@
 name        = "worldforge"
 version     = "0.1.0"
 description = "Observation-aware SLAM-to-Simulation Compiler"
+# third_party/licenses: for the packages of mcpp's own indices, which name no license files.
+license_files = ["LICENSE", "third_party/licenses/**"]
 
 [indices]
 wf3p = { path = "third_party/index" }
@@ -12,6 +14,15 @@ wf3p.boost   = { version = "1.92.0", visibility = "private" }
 gcc.libstdcxx = "16.1.0.1"   # clang + libstdc++: one C++ runtime with the whole stack
 wf3p.rtabmap  = { version = "0.24.2", visibility = "private" }
 
+[dependencies.wf3p.openusd]   # reads scenes
+version    = "26.11.1"
+visibility = "private"
+patch_root = "OpenUSD-26.11.1"
+patches    = [
+    "third_party/refbuild/patches/openusd/0001-color-include-algorithm.patch",
+    "third_party/refbuild/patches/openusd/0002-complete-types-for-cxx20.patch",
+]
+
 [toolchain]
 default = "llvm@23.1.6"
 
@@ -20,4 +31,4 @@ kind = "lib"
 
 [targets.wf]
 kind = "bin"
-main = "src/main.cpp"
+main = "src/cli/main.cpp"

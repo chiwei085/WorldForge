@@ -7,15 +7,9 @@ namespace {
 // the frustum's own inferred sides, every pixel reading `depth`.
 wf::Residual measure(float depth) {
     const auto v = camera({.05f, .05f, .05f}, forward, 1.02f);
-    wf::EvidenceField f({.voxel_size = .1f, .depth_noise = 0});
-    f.integrate(v);
-    const std::array<wf::Vec3, 1> cam{{{.05f, .05f, .05f}}};
-    const auto m = wf::reconstruct(f, cam).mesh;
-    auto views = [&]() -> std::generator<wf::View> {
-        auto w = camera({.05f, .05f, .05f}, forward, depth, 40, 40);
-        co_yield w;
-    };
-    return wf::residual(m, f, views());
+    const auto [f, cam] = fuse({v});
+    const std::vector views{camera({.05f, .05f, .05f}, forward, depth, 40, 40)};
+    return wf::residual(wf::reconstruct(f, cam).mesh, f, replay(views)());
 }
 
 void wall_where_seen() {
@@ -42,9 +36,8 @@ void valid_measurements() {
     check(wf::residual({}, f, views()).readings == 16, "camera-specific range overrides the shared default");
 }
 void near_plane_clipping() {
-    const std::vector<wf::Vec3> points{{-1, -1, -.1f}, {1, -1, 1}, {0, 1, 1}};
-    const std::vector<std::array<int, 3>> faces{{0, 1, 2}};
-    auto r = wf::rasterize(points, faces, wf::Pose{}, wf::Intrinsics{20, 20, 20, 20, 40, 40}, true);
+    const wf::Mesh m{{{-1, -1, -.1f}, {1, -1, 1}, {0, 1, 1}}, {{0, 1, 2}}, {}};
+    auto r = wf::rasterize(m, wf::Pose{}, wf::Intrinsics{20, 20, 20, 20, 40, 40}, true);
     check(std::ranges::count(r.face, 0) > 0, "triangles crossing the camera plane remain visible");
     for (std::size_t i = 0; i < r.face.size(); ++i)
         if (r.face[i] >= 0) {
@@ -55,25 +48,26 @@ void near_plane_clipping() {
 
 // Two triangles sharing an edge, and a third on that same edge.
 void mesh_statistics() {
-    const std::vector<wf::Vec3> points{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 5}};
-    const std::vector<std::array<int, 3>> faces{{0, 1, 2}, {1, 3, 2}, {1, 2, 4}};
-    const auto two = wf::inspect(points, std::span(faces).first(2));
+    const wf::Mesh m{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 5}}, {{0, 1, 2}, {1, 3, 2}, {1, 2, 4}}, {}};
+    auto square = m;
+    square.triangles.pop_back();
+    const auto two = wf::inspect(square);
     check(two.area == 1 && two.boundary_edges == 4 && two.nonmanifold_edges == 0, "a square has four open edges");
-    const auto all = wf::inspect(points, faces);
+    const auto all = wf::inspect(m);
     check(all.nonmanifold_edges == 1 && all.nonmanifold_examples.size() == 1, "three faces on one edge");
-    const auto high = wf::inspect(points, faces, {}, std::array{0.f, 0.f, 4.f, 1.f, 1.f, 5.f});
+    const auto high = wf::inspect(m, std::array{0.f, 0.f, 4.f, 1.f, 1.f, 5.f});
     check(high.triangles == 1 && high.vertices == 3 && high.lo[2] == 0, "a region selects triangles, not bounds");
 }
 
 void depth_difference() {
-    const wf::TriMesh a{{{-9, -9, 2}, {9, -9, 2}, {0, 9, 2}}, {{0, 1, 2}}};
+    const wf::Mesh a{{{-9, -9, 2}, {9, -9, 2}, {0, 9, 2}}, {{0, 1, 2}}, {}};
     auto b = a;
     for (auto& p : b.vertices) p[2] = 2.5f;
     const auto v = wf::look_at({0, 0, 0}, {0, 0, 1}, 16, 16);
     const auto d = wf::depth_delta(a, b, v, .1f);
     check(d.common == 256 && d.within == 0 && near(float(d.mean), .5f, 1e-5f), "parallel planes 0.5 m apart");
     check(d.image.at(8, 8, 2) == 255 && d.image.at(8, 8, 1) == 0, "beyond tolerance is red");
-    const auto missing = wf::depth_delta(a, wf::TriMesh{}, v, .1f);
+    const auto missing = wf::depth_delta(a, wf::Mesh{}, v, .1f);
     check(missing.only_a == 256 && missing.common == 0, "a surface in one scene only");
 }
 

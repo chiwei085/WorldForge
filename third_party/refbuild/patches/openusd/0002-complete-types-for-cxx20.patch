@@ -1,0 +1,178 @@
+--- a/pxr/usd/pcp/cache.cpp
++++ b/pxr/usd/pcp/cache.cpp
+@@ -88,63 +88,6 @@
+     PcpChanges _immediateChanges;
+ };
+ 
+-PcpCache::PcpCache(
+-    const PcpLayerStackIdentifier & layerStackIdentifier,
+-    const std::string& fileFormatTarget,
+-    bool usd) :
+-    _rootLayer(layerStackIdentifier.rootLayer),
+-    _sessionLayer(layerStackIdentifier.sessionLayer),
+-    _layerStackIdentifier(layerStackIdentifier),
+-    _usd(usd),
+-    _fileFormatTarget(fileFormatTarget),
+-    _layerStackCache(Pcp_LayerStackRegistry::New(
+-        _layerStackIdentifier, _fileFormatTarget, _usd)),
+-    _primDependencies(new Pcp_Dependencies())
+-{
+-    _primIndexInputs
+-        .Cache(this)
+-        .VariantFallbacks(&_variantFallbackMap)
+-        .IncludedPayloads(&_includedPayloads)
+-        .Cull(TfGetEnvSetting(PCP_CULLING))
+-        .USD(_usd)
+-        .FileFormatTarget(_fileFormatTarget);
+-}
+-
+-PcpCache::~PcpCache()
+-{
+-    // We have to release the GIL here, since we don't know whether or not we've
+-    // been invoked by some python-wrapped thing here which might not have
+-    // released the GIL itself.  Dropping the layer RefPtrs could cause the
+-    // layers to expire, which might try to invoke the python/c++ shared
+-    // lifetime management support, which will need to acquire the GIL.  If that
+-    // happens in a separate worker thread while this thread holds the GIL,
+-    // we'll deadlock.  Dropping the GIL here prevents this.
+-    TF_PY_ALLOW_THREADS_IN_SCOPE();
+-
+-    // Clear the layer stack before destroying the registry, so
+-    // that it can safely unregister itself.
+-    TfReset(_layerStack);
+-
+-    // Tear down some of our datastructures in parallel, since it can take quite
+-    // a bit of time.
+-    WorkWithScopedParallelism([this]() {
+-            WorkDispatcher wd;
+-            wd.Run([this]() { _rootLayer.Reset(); });
+-            wd.Run([this]() { _sessionLayer.Reset(); });
+-            wd.Run([this]() { TfReset(_includedPayloads); });
+-            wd.Run([this]() { TfReset(_variantFallbackMap); });
+-            wd.Run([this]() { _primIndexCache.ClearInParallel(); });
+-            wd.Run([this]() { TfReset(_propertyIndexCache); });
+-            // Wait, since _primDependencies cannot be destroyed concurrently
+-            // with the prim indexes, since they both hold references to
+-            // layer stacks and the layer stack registry is not currently
+-            // prepared to handle concurrent expiry of layer stacks.
+-        });
+-
+-    _primDependencies.reset();
+-    _layerStackCache.Reset();
+-}
+-
+ ////////////////////////////////////////////////////////////////////////
+ // Cache parameters.
+ 
+@@ -1683,6 +1626,63 @@
+     tbb::concurrent_unordered_set<SdfPath, TfHash> _indexIsInstanceable;
+ };
+ 
++PcpCache::PcpCache(
++    const PcpLayerStackIdentifier & layerStackIdentifier,
++    const std::string& fileFormatTarget,
++    bool usd) :
++    _rootLayer(layerStackIdentifier.rootLayer),
++    _sessionLayer(layerStackIdentifier.sessionLayer),
++    _layerStackIdentifier(layerStackIdentifier),
++    _usd(usd),
++    _fileFormatTarget(fileFormatTarget),
++    _layerStackCache(Pcp_LayerStackRegistry::New(
++        _layerStackIdentifier, _fileFormatTarget, _usd)),
++    _primDependencies(new Pcp_Dependencies())
++{
++    _primIndexInputs
++        .Cache(this)
++        .VariantFallbacks(&_variantFallbackMap)
++        .IncludedPayloads(&_includedPayloads)
++        .Cull(TfGetEnvSetting(PCP_CULLING))
++        .USD(_usd)
++        .FileFormatTarget(_fileFormatTarget);
++}
++
++PcpCache::~PcpCache()
++{
++    // We have to release the GIL here, since we don't know whether or not we've
++    // been invoked by some python-wrapped thing here which might not have
++    // released the GIL itself.  Dropping the layer RefPtrs could cause the
++    // layers to expire, which might try to invoke the python/c++ shared
++    // lifetime management support, which will need to acquire the GIL.  If that
++    // happens in a separate worker thread while this thread holds the GIL,
++    // we'll deadlock.  Dropping the GIL here prevents this.
++    TF_PY_ALLOW_THREADS_IN_SCOPE();
++
++    // Clear the layer stack before destroying the registry, so
++    // that it can safely unregister itself.
++    TfReset(_layerStack);
++
++    // Tear down some of our datastructures in parallel, since it can take quite
++    // a bit of time.
++    WorkWithScopedParallelism([this]() {
++            WorkDispatcher wd;
++            wd.Run([this]() { _rootLayer.Reset(); });
++            wd.Run([this]() { _sessionLayer.Reset(); });
++            wd.Run([this]() { TfReset(_includedPayloads); });
++            wd.Run([this]() { TfReset(_variantFallbackMap); });
++            wd.Run([this]() { _primIndexCache.ClearInParallel(); });
++            wd.Run([this]() { TfReset(_propertyIndexCache); });
++            // Wait, since _primDependencies cannot be destroyed concurrently
++            // with the prim indexes, since they both hold references to
++            // layer stacks and the layer stack registry is not currently
++            // prepared to handle concurrent expiry of layer stacks.
++        });
++
++    _primDependencies.reset();
++    _layerStackCache.Reset();
++}
++
+ void
+ PcpCache::_ComputePrimIndexesInParallel(
+     const SdfPathVector &roots,
+--- a/pxr/usd/pcp/dynamicFileFormatDependencyData.h
++++ b/pxr/usd/pcp/dynamicFileFormatDependencyData.h
+@@ -11,6 +11,7 @@
+ #include "pxr/usd/pcp/api.h"
+ #include "pxr/base/tf/declarePtrs.h"
+ #include "pxr/base/tf/token.h"
++#include "pxr/base/vt/value.h"
+ 
+ #include <memory>
+ #include <vector>
+@@ -18,7 +19,6 @@
+ PXR_NAMESPACE_OPEN_SCOPE
+ 
+ class PcpDynamicFileFormatInterface;
+-class VtValue;
+ 
+ TF_DECLARE_WEAK_PTRS(SdfFileFormat);
+ 
+--- a/pxr/usd/usd/schemaRegistry.h
++++ b/pxr/usd/usd/schemaRegistry.h
+@@ -582,6 +582,10 @@
+          TfHash> _concreteTypedPrimDefinitions;
+ 
+     struct _APISchemaDefinitionInfo {
++        _APISchemaDefinitionInfo(
++            std::unique_ptr<UsdPrimDefinition> &&def, bool expectsInstanceName);
++        _APISchemaDefinitionInfo(_APISchemaDefinitionInfo &&);
++        ~_APISchemaDefinitionInfo();
+         std::unique_ptr<UsdPrimDefinition> primDef;
+         bool applyExpectsInstanceName;
+     };
+--- a/pxr/usd/usd/schemaRegistry.cpp
++++ b/pxr/usd/usd/schemaRegistry.cpp
+@@ -1960,6 +1960,14 @@
+     return empty;
+ }
+ 
++UsdSchemaRegistry::_APISchemaDefinitionInfo::_APISchemaDefinitionInfo(
++    std::unique_ptr<UsdPrimDefinition> &&def, bool expectsInstanceName)
++    : primDef(std::move(def)), applyExpectsInstanceName(expectsInstanceName) {}
++UsdSchemaRegistry::_APISchemaDefinitionInfo::_APISchemaDefinitionInfo(
++    _APISchemaDefinitionInfo &&) = default;
++UsdSchemaRegistry::_APISchemaDefinitionInfo::~_APISchemaDefinitionInfo()
++    = default;
++
+ std::unique_ptr<UsdPrimDefinition>
+ UsdSchemaRegistry::BuildComposedPrimDefinition(
+     const TfToken &primType, const TfTokenVector &appliedAPISchemas) const

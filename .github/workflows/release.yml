@@ -1,0 +1,26 @@
+# Publishes the program CI built and checked for the tagged commit; nothing is built here.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --status success \
+              --json databaseId --jq '.[0].databaseId // empty')
+          [ -n "$run" ] || { echo "::error::no successful CI run on main for $GITHUB_SHA: wait for it, then re-run this job"; exit 1; }
+          gh run download "$run" --name wf
+          file=wf-${GITHUB_REF_NAME#v}-linux-x86_64
+          [ -f "$file" ] || { echo "::error::$GITHUB_REF_NAME does not match the version in mcpp.toml: $(ls)"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" "$file" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

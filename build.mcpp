@@ -1,0 +1,36 @@
+import mcpp;
+import std;
+
+// Names the program by what it is built from: fusion results are reused only by the program that made them.
+// The executable cannot hash itself, because a packed one runs under its own loader.
+int main() {
+    namespace fs = std::filesystem;
+    std::vector<std::string> files{"build.mcpp", "mcpp.toml", "mcpp.lock"};
+    for (const char* dir : {"src", "third_party/index"})
+        for (const auto& entry : fs::recursive_directory_iterator(dir))
+            if (entry.is_regular_file()) files.push_back(entry.path().generic_string());
+    std::ranges::sort(files);
+
+    std::uint64_t id = 0xcbf29ce484222325;  // FNV-1a
+    auto add = [&](std::string_view text) {
+        for (unsigned char c : text) id = (id ^ c) * 0x100000001b3;
+        id = (id ^ text.size()) * 0x100000001b3;
+    };
+    add(mcpp::profile());
+    add(mcpp::target());
+    for (const auto& file : files) {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) throw std::runtime_error("cannot read " + file);
+        add(file);
+        add(std::string(std::istreambuf_iterator<char>(in), {}));
+        mcpp::rerun_if_changed(file.c_str());
+    }
+    mcpp::rerun_if_changed_glob("src/**");
+    mcpp::rerun_if_changed_glob("third_party/index/**");
+
+    const auto out = fs::path(mcpp::out_dir()) / "engine.cppm";
+    std::ofstream(out) << std::format(
+        "export module worldforge.engine;\nexport namespace wf {{ inline constexpr char engine_id[] = \"{:016x}\"; }}\n",
+        id);
+    mcpp::generated(out.string().c_str());
+}

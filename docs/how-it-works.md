@@ -5,7 +5,7 @@ recording and camera identity, color, corrected depth, intrinsics, uncertainty a
 
 ## Observation sources
 
-`Observations` in `src/observation.cppm` combines replayable sources, each with a coordinate transform and
+`Observations` in `src/observe/observation.cppm` combines replayable sources, each with a coordinate transform and
 camera calibration. RTAB-Map provides one such source. Scaling and range filtering happen before any
 alignment, reconstruction, texture or residual calculation. All commands use the same observations.
 
@@ -35,15 +35,16 @@ identity. Output is in metres in the placed recordings' z-up common frame.
 
 ## Reconstruction stages
 
-1. **Evidence** (`src/evidence.cppm`): an allocation pass builds a sparse forest of dyadic octrees using
+1. **Evidence** (`src/fusion/evidence.cppm`): an allocation pass builds a sparse forest of dyadic octrees using
    the depth images' min/max pyramids. A replay follows the original measurement rays through the
-   adaptive leaves. Each view contributes its ray nearest the leaf centre, with signed distances
-   averaged by inverse variance; space seen free beyond the band is
-   +truncation. A voxel is free or solid by the side most views
-   saw its centre on (the sign of the median, robust to reflections that overshoot), and unknown until
-   a correct reading is more likely than not. A centre ray can miss a surface that occupies only part of
+   adaptive leaves. Each view contributes its ray nearest the leaf centre. The signed
+   distance is the weighted median over the views, with space seen free beyond the band counting as
+   +truncation, so a few reflections that overshoot or views that disagree do not move it. Its sign says whether the
+   voxel is free or solid, so the visual mesh and the collider agree on where a surface is; a voxel stays unknown
+   until a correct reading is more likely than not. A centre ray can miss a surface that occupies only part of
    its voxel. A further observation pass proposes measured surface locations in half-voxel cells where
-   the centre evidence does not already describe a surface. A further pass evaluates each location
+   the centre evidence does not already describe a surface. Readings that the fused surface already explains within
+   their noise neither propose nor support one: noise carries them into the voxel before a wall. A further pass evaluates each location
    against the original depth images: depth near the location supports it, depth beyond it contradicts
    it, and occlusion or missing depth provides no vote. A supported location requires more confidence
    than contradiction and spatial spread of supporting camera positions of at least one voxel (twice the weighted
@@ -51,23 +52,28 @@ identity. Output is in metres in the placed recordings' z-up common frame.
    represents the supported surface in both visual and collision geometry. After fusion, uniform free
    subtrees and locally affine surface subtrees are merged when their finer occupancy and distances can
    be preserved. This uses the same evidence for walls, furniture and elevated structures.
-2. **Reconstruction** (`src/reconstruction.cppm`): the free space reachable from the cameras, above
+2. **Reconstruction** (`src/build/reconstruction.cppm`): the free space reachable from the cameras, above
    the floor under the lowest camera, closed into a watertight triangle mesh by Marching Cubes, as
    Curless & Levoy (1996) fill holes. Crossings are placed by the signed distances; faces against
    measured surface are `observed`, the rest `inferred`. Columns that never saw their ceiling take the
-   nearest ceiling that was seen. Topology uses a bit-packed finest lattice with shared samples across
-   octree boundaries. Topology-preserving edge contractions use area-weighted quadric error metrics (Garland and Heckbert,
-   1997) and local measurement precision. This reduces mesh density on simpler geometry while
+   nearest ceiling that was seen. Hole fillers plug holes in measured surfaces, so a closed piece without any measured
+   surface, such as a pocket that no ray crossed, is removed. Topology uses a bit-packed finest lattice with shared samples across
+   octree boundaries. Topology-preserving edge contractions run least error first (Garland and Heckbert, 1997),
+   where the error is the largest distance to the original planes (Ronfard and Rossignac, 1996), within the local
+   measurement precision. This reduces mesh density on simpler geometry while
    preserving evidence labels.
-3. **Texture** (`src/texture.cppm`): each observed face is painted from the views that see it,
+3. **Texture** (`src/build/texture.cppm`): each observed face is painted from the views that see it,
    exposure-equalised. Projected texture tiles scale with the face’s available image detail.
    Inferred faces take the nearest colour and use one interior color texel with a border.
-4. **Collision** (`src/collision.cppm`), after Wanderland (arXiv 2511.20620): `/World/Collision` is
+4. **Collision** (`src/build/collision.cppm`), after Wanderland (arXiv 2511.20620): `/World/Collision` is
    Marching Cubes over the truncated signed distance field, as nvblox and voxblox mesh depth-camera
    maps, with connected pieces of fewer than 50 triangles dropped unless repeated surface evidence supports them.
-   The same resolution-aware edge contractions are applied to the collider. `/World/Ground` is the floor plane
-   under it, fitted by RANSAC (RTAB-Map's `util3d::extractPlane`), since the surface is open where the
-   floor was not seen.
+   Misaligned views see one floor at several heights a few centimetres apart, which would leave steps for wheels.
+   Following Dzitsiuk et al. (ICRA 2017, eq. 8), distances near the floor that agree with the floor's height to
+   within the truncation (√3 voxels, 8.7 cm at the default 5 cm) are replaced by the distance to it. The floor
+   is horizontal, at the height that most of the surface near it lies within half a voxel of.
+   The same resolution-aware edge contractions are applied to the collider. `/World/Ground` is the same floor
+   under the whole mesh, since the surface is open where the floor was not seen.
 
 The scene is built from the sensor data alone: nothing in it depends on the platform that carried the
 cameras.
@@ -87,6 +93,9 @@ of the measurements, with a margin for the fusion band and noise, needs no furth
 Surface regions and mixed observed/unknown boundaries are subdivided according to measurement scale.
 Free-space proof may eliminate unnecessary subdivisions, except where another observation requires
 surface detail. The complete allocation is made before fusion, independent of recording order.
+Fusion uses all cores, or as many threads as `--jobs` allows: views are read a batch at a time, each view
+selects its readings on its own, and separate parts of the tree take them in view order, so the result does
+not depend on the number of threads.
 This follows the sensor-scale fusion of Vespa et al. (2019) and the free-space allocation of Funk et al.
 (2021). The tree stores compact node indices and allocates full evidence records for measured leaves.
 
@@ -118,5 +127,5 @@ Residual compares actual exported geometry against calibrated observations, usin
 resolution estimate. Comparisons sample common camera rays and report coverage and depth differences.
 
 The fusion cache retains measured leaf evidence and resolved observation placement. It is keyed by the engine,
-ordered source fingerprints and fusion settings; ceiling or smoothing changes can reuse it. Stable spatial leaf
+ordered source fingerprints and fusion settings; a ceiling change can reuse it. Stable spatial leaf
 iteration keeps later meshing independent of cache restoration order.

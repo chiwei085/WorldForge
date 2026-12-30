@@ -1,4 +1,4 @@
-// Include after `import std;` and the required worldforge modules.
+// Include after `import std;` and `import worldforge;`.
 #pragma once
 
 inline std::string_view current_case;
@@ -43,6 +43,25 @@ inline wf::View camera(wf::Vec3 at, std::array<float, 9> r, float depth, int n =
     v.depth = {n, n, 1, std::vector<float>(std::size_t(n) * n, depth)};
     v.world_from_camera.m = {r[0], r[1], r[2], at[0], r[3], r[4], r[5], at[1], r[6], r[7], r[8], at[2]};
     return v;
+}
+
+constexpr wf::EvidenceParams noiseless{.voxel_size = .1f, .depth_noise = 0};
+
+// `views` must outlive the result.
+inline std::function<std::generator<wf::View>()> replay(const std::vector<wf::View>& views) {
+    return [&views]() -> std::generator<wf::View> {
+        for (const auto& v : views) co_yield v;
+    };
+}
+
+struct Fusion {
+    wf::EvidenceField field;
+    std::vector<wf::Vec3> cameras;
+};
+inline Fusion fuse(const std::vector<wf::View>& views, const wf::EvidenceParams& p = noiseless) {
+    Fusion s{wf::EvidenceField(p), {}};
+    s.cameras = s.field.fuse(replay(views));
+    return s;
 }
 
 inline float top(const auto& mesh) {

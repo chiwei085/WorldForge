@@ -24,7 +24,7 @@ help_text = check(["--help"], 0, stdout=("inspect", "preview", "compare", "recon
 assert "ingest" not in help_text
 for command in ("inspect", "preview", "compare", "reconstruct", "residual"):
     check([command, "--help"], 0)
-check(["reconstruct", "--help"], 0, stdout=("--add", "--depth-scale", "--voxel", "--depth-noise", "--smooth", "--no-cache"))
+check(["reconstruct", "--help"], 0, stdout=("--add", "--depth-scale", "--voxel", "--depth-noise", "--no-cache", "--jobs"))
 check(["residual", "--help"], 0, stdout=("scene", "--every", "--reference"))
 
 with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
@@ -33,13 +33,13 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
     output = Path(directory) / "scene.usda"
     for args in ([], ["unknown"], ["--unknown"], ["ingest", database], ["evidence", database],
                  ["inspect"], ["preview", scene], ["compare", scene], ["reconstruct"], ["reconstruct", database],
-                 ["residual"], ["residual", scene, "--every", "0"], ["inspect", database, "--unknown"],
+                 ["residual"], ["residual", scene, "--every", "0"], ["residual", scene, "--voxel", "0.05"], ["compare", scene, scene, "--residual"], ["inspect", database, "--unknown"],
                  ["reconstruct", database, output, "3", "extra"]):
         check(args, 2)
     for value in ("bad", "3junk", "1e1000", "nan", "inf", "-inf"):
         check(["reconstruct", database, output, value], 2)
     for option in (["--voxel", "0"], ["--voxel", "-1"], ["--depth-noise", "-1"], ["--depth-noise", "bad"],
-                   ["--max-depth", "0"], ["--depth-scale", "0"], ["--depth-scale", "1,bad"], ["--add"]):
+                   ["--max-depth", "0"], ["--jobs", "0"], ["--jobs", "-1"], ["--jobs", "bad"], ["--depth-scale", "0"], ["--depth-scale", "1,bad"], ["--add"]):
         check(["reconstruct", database, output, *option], 2)
     for args in (["inspect", database], ["reconstruct", database, output], ["reconstruct", database, output, "3.25"],
                  ["reconstruct", database, output, "-1.25"], ["reconstruct", database, output, "--add", database, "--aligned"],
@@ -56,6 +56,19 @@ with tempfile.TemporaryDirectory(prefix="wf-cli-") as directory:
         assert report["ground"]["triangles"] == 0
         report = check(["inspect", fixture, "--region", "100,100,100,101,101,101"], 0, structured=True)
         assert report["visual"]["triangles"] == 0
+        # An edit in a stronger layer, as an OpenUSD application saves it.
+        def layered(name, opinion):
+            layer = Path(directory) / name
+            layer.write_text(f'#usda 1.0\n(\n    metersPerUnit = 1\n    subLayers = [@{fixture.resolve()}@]\n    upAxis = "Z"\n)\n'
+                             f'over "World"\n{{\n    over "Scene"\n    {{\n        {opinion}\n    }}\n}}\n')
+            return layer
+        flat = check(["inspect", fixture], 0, structured=True)["visual"]
+        moved = check(["inspect", layered("moved.usda", 'double3 xformOp:translate = (1, 2, 3)\n        '
+                                          'uniform token[] xformOpOrder = ["xformOp:translate"]')], 0, structured=True)["visual"]
+        assert moved["bounds_m"] == [[c + d for c, d in zip(corner, (1, 2, 3))] for corner in flat["bounds_m"]], (flat, moved)
+        check(["inspect", layered("mirrored.usda", 'double3 xformOp:scale = (-1, 1, 1)\n        '
+                                  'uniform token[] xformOpOrder = ["xformOp:scale"]')], 1, stderr=("reflected",))
+        check(["inspect", layered("holes.usda", "int[] holeIndices = [0]")], 1, stderr=("holes",))
         directory = Path(directory) / "preview"
         preview = check(["preview", fixture, directory, "--eye", "1,0.5,3", "--target", "1,0.5,0", "--width", "64"], 0, structured=True)
         assert len(preview["views"]) == 1

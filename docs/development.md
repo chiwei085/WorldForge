@@ -11,28 +11,46 @@ mcpp build --release
 mcpp run --release wf -- --help
 ```
 
+## Source layout
+
+Modules import only from layers above them in this table.
+
+| Directory | Holds |
+|---|---|
+| `src/core` | Geometry, images, meshes, files |
+| `src/observe` | Views, RTAB-Map reading, calibration files, alignment of recordings |
+| `src/fusion` | Sensor model, octree, evidence field, fusion cache |
+| `src/scene` | The scene, and reading and writing it as USD |
+| `src/build` | Evidence to scene: contour, reconstruction, simplification, texture, collision |
+| `src/analysis` | Rasteriser, mesh statistics, previews and comparison, residual |
+| `src/cli` | Arguments, JSON reports and provenance |
+
 ## Checks, and when each is needed
 
 | Command | When | What it runs |
 |---|---|---|
-| `tools/check.sh` | Before every commit | Formatting, unit tests, CLI checks, and OpenUSD validation of the writers' output on hand-built scenes when the `pxr` module is installed (`pip install usd-core`). |
-| `WF_TEST_DB=/path/to/rtabmap.db tools/check.sh` | After changing the pipeline, to run it on a real map | All of the above, then DB inspection, reconstruction, USD inspection, preview, residual, comparison and OpenUSD validation. |
-| `OMNI_KIT_ACCEPT_EULA=YES <isaac-sim python> tests/isaac_check.py scene.usda` | After changing the colliders or the USD physics; needs Isaac Sim | Boxes dropped on the floor must rest on it. |
-| `tools/package.sh && tools/smoke.sh` | After changing packaging or the dependencies; needs docker | Builds the release artifacts and runs them in other distributions. |
+| `tests/check.sh` | Before every commit; needs clang-format 18 and `pip install usd-core` | Formatting, unit tests, CLI checks, and OpenUSD validation of the writers' output on hand-built scenes. |
+| `WF_TEST_DB=/path/to/rtabmap.db tests/check.sh` | After changing the pipeline, to run it on a real map | All of the above, then DB inspection, reconstruction, USD inspection, preview, residual, comparison and OpenUSD validation. |
+| `<isaac-sim python> examples/isaac_sim.py scene.usda --image view.png` | After changing the colliders or the USD; needs Isaac Sim 5.1 and a GPU | PhysX must hold the collider's triangles, and a robot must drive over the floor until an obstacle stops it. Look at the picture too. |
+| `benchmark/run.sh <wf>` | After changing fusion or meshing; needs the prefix of `third_party/refbuild` and downloads 1 GB once | Scores the meshes against a room's true surface, beside RTAB-Map's and Open3D's. See [benchmark.md](benchmark.md). |
 
 ## CI and releases
 
-CI runs `tools/check.sh` (failing, not skipping, when a tool is missing), `tools/package.sh` and
-`tools/smoke.sh` on every push, for x86-64 and AArch64, inside an image that already holds the compiled
-third-party stack (`tools/ci/Dockerfile`; rebuilt only when the dependencies change). CI runs the
-released programs on CentOS 7, Rocky 8, Debian 11, Ubuntu 20.04, 22.04 and 24.04, Fedora, openSUSE
-Leap, Arch and Alpine.
+Changes reach `main` through a pull request. Tests ask whether the code is right; CI asks whether the repository
+still makes a program users can run. From a clean checkout it packs the program, runs `tests/check.sh`, then runs
+the packed program on Ubuntu 22.04 and 24.04 with nothing of the build on them. Compiled dependencies are cached;
+once a month CI builds without the cache.
 
-Pushing a tag `v<version>` that matches `mcpp.toml` publishes the tested artifacts as a GitHub release.
+To release, push a tag `v<version>` that matches `mcpp.toml` on a commit of `main` that CI has passed. The
+release publishes the program that run built. A published version is never replaced: fix it in a new one.
 
 ## Maintaining the dependencies
 
-- `tools/refbuild/`: builds the third-party stack with CMake and mcpp's toolchain
+- `third_party/refbuild/`: builds the third-party stack with CMake and mcpp's toolchain
   (`build.sh [pkg...]`), and generates the `third_party/index` recipes from that build
-  (`gen_mcpp.py [pkg...]`). The CI image does this on architectures the index does not describe
-  (`tools/ci/regenerate.sh`).
+  (`gen_mcpp.py [pkg...]`).
+- A dependency comes from mcpp's index if it is there, else from `third_party/index`. Its recipe is generated, never
+  edited; a source fix is a patch in `third_party/refbuild/patches/`, listed under `patches` in `mcpp.toml` when the
+  program needs it too.
+- An installed package keeps the recipe it was installed with. After regenerating one, delete its directories in
+  `.mcpp/.xlings/data/xpkgs/` and `~/.mcpp/cache/src/`.
